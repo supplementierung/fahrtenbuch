@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Fahrtenbuch</title>
+<style>
+/* VOICE: ruhiges Werkzeug für unterwegs, eine Hand, ein Daumen.
+   IDEA: das Fahrtenbuch im Handschuhfach – Kopfzeile, Summen, Zeilen pro Tag.
+   PICTURE: die große Fahrtkarte oben: „Fahrt starten“ bzw. „Privat / Beruflich“.
+   COLOUR and TYPE: Papier, Tinte, tiefes Grün = läuft, Signal-Orange = offen. Inter.
+   LAYOUT: eine Spalte bis 680px, Sheets von unten, große Daumenziele. */
+:root{color-scheme:light;--bg:#F4F2ED;--card:#FFFFFF;--ink:#15171A;--muted:#726E66;--line:#E2DED5;--green:#1F5A45;--greenSoft:#DDE9E2;--orange:#C9561E;--orangeSoft:#F8E7DB;--btn:#15171A;--btnInk:#FFFFFF}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+body.lock{overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}
+.wrap{max-width:680px;margin:0 auto;padding:14px max(4vw,16px) 64px}
+.top{display:flex;align-items:center;gap:8px;min-height:48px}
+.brand{font-weight:700;font-size:17px;letter-spacing:-.2px;margin-right:auto}
+.ghost{background:none;border:0;padding:10px 12px;border-radius:10px;color:var(--muted);font-weight:500;cursor:pointer;min-height:44px}
+.ghost:hover{background:var(--card);color:var(--ink)}
+.note{background:var(--orangeSoft);border-radius:12px;padding:12px 14px;font-size:14px;margin:6px 0 10px}
+.num{font-variant-numeric:tabular-nums}
+/* Fahrtkarte */
+.live{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:22px 20px 18px;margin:8px 0 26px}
+.live.on{border-color:#E9B394}
+.lt{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--green);flex:none}
+.on .dot{background:var(--orange)}
+.pulse{animation:p 1.2s ease-in-out infinite alternate}@keyframes p{from{opacity:.3}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.pulse{animation:none}}
+.big{font-size:clamp(26px,7vw,34px);font-weight:700;letter-spacing:-.9px;line-height:1.08;margin:14px 0 6px;text-wrap:balance}
+.sub{color:var(--muted);margin:0 0 20px;font-size:15px}.sub b{color:var(--ink);font-weight:600}
+.route{display:flex;gap:12px;margin:16px 0 4px}
+.rl{display:flex;flex-direction:column;align-items:center;padding:6px 0;width:12px}
+.rl i{width:10px;height:10px;flex:none}.rl .o{border:1.8px solid var(--ink);border-radius:50%}.rl .f{background:var(--ink);border-radius:2px}
+.rl b{flex:1;width:1.8px;background:var(--line);margin:3px 0;min-height:16px}
+.from{color:var(--muted);font-size:15px}.to{font-weight:600;font-size:16px;margin-top:14px}
+.ask{font-weight:600;margin:18px 0 10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.btn{min-height:54px;border-radius:15px;border:1.3px solid var(--line);background:var(--card);font-weight:600;font-size:16px;padding:0 18px;cursor:pointer;width:100%}
+.btn.primary{background:var(--btn);color:var(--btnInk);border-color:var(--btn)}
+.btn.xl{min-height:60px;font-size:17px}
+.btn.danger{color:var(--orange)}
+.btn:active{transform:scale(.985)}
+.btn:focus-visible,.ghost:focus-visible,.round:focus-visible,.row:focus-visible,.chip:focus-visible,.link:focus-visible{outline:2.5px solid var(--green);outline-offset:2px}
+/* Monat */
+.monthrow{display:flex;align-items:center;gap:10px}
+h1{font-size:clamp(28px,7vw,34px);letter-spacing:-1px;line-height:1.05;margin:0;margin-right:auto}
+.round{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--card);font-size:22px;line-height:1;cursor:pointer}
+.round:disabled{opacity:.35;cursor:default}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--card);border:1px solid var(--line);border-radius:18px;margin:16px 0 28px}
+.stat{padding:16px 16px 14px}.stat+.stat{border-left:1px solid var(--line)}
+.sv{font-size:clamp(20px,5.6vw,26px);font-weight:700;letter-spacing:-.6px;white-space:nowrap}.sv small{font-size:14px;color:var(--muted);font-weight:600;margin-left:3px;letter-spacing:0}
+.sl{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sechead{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px}
+h2{font-size:16px;margin:0;letter-spacing:-.2px}
+.link{background:none;border:0;color:var(--green);font-weight:600;cursor:pointer;padding:10px 4px;min-height:44px}
+.link.small{font-size:14px;color:var(--muted);font-weight:500}
+.day{margin-bottom:18px}
+.dh{display:flex;justify-content:space-between;font-size:13px;font-weight:600;color:var(--muted);padding:0 4px 7px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.row{display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:10px;width:100%;text-align:left;background:none;border:0;padding:14px 16px;cursor:pointer;align-items:start}
+.row+.row{border-top:1px solid var(--line)}
+.row:hover{background:#FAF9F6}
+.rt{color:var(--muted);font-size:14px;line-height:1.5}
+.rd b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rd span{display:block;color:var(--muted);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rd em{display:block;font-style:normal;font-size:14px;margin-top:5px}
+.rk{font-weight:600;white-space:nowrap;font-size:15px}
+.empty{background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:26px 20px;text-align:center;color:var(--muted);font-size:15px}
+/* Sheet */
+.sheet{position:fixed;inset:0;z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet[hidden]{display:none}
+.scrim{position:absolute;inset:0;background:rgba(10,10,12,.45)}
+.panel{position:relative;background:var(--bg);width:100%;max-width:620px;max-height:92vh;overflow-y:auto;border-radius:22px 22px 0 0;padding:8px 18px 22px;animation:up .2s ease-out}
+@keyframes up{from{transform:translateY(24px);opacity:.6}}
+@media(prefers-reduced-motion:reduce){.panel{animation:none}}
+@media(min-width:700px){.sheet{align-items:center}.panel{border-radius:22px}}
+.sh{display:flex;align-items:center;justify-content:space-between;position:sticky;top:-8px;background:var(--bg);padding:12px 0 6px;z-index:1}
+h3{margin:0;font-size:20px;letter-spacing:-.4px}
+label{display:block;font-size:13px;font-weight:600;color:var(--muted);margin-top:14px}
+input,textarea{display:block;width:100%;margin-top:6px;font-size:16px;font-weight:400;padding:13px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);outline:none}
+input:focus,textarea:focus{border-color:var(--ink)}
+textarea{resize:vertical}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 13px;font-size:14px;cursor:pointer;min-height:36px}
+details{margin-top:16px;border-top:1px solid var(--line);padding-top:4px}
+summary{cursor:pointer;font-weight:600;font-size:14px;padding:10px 0;color:var(--ink)}
+.hint{font-size:13.5px;color:var(--muted);margin:12px 0 0}
+.err{color:var(--orange);font-weight:600;font-size:14px;min-height:1px;margin:10px 0 0}
+.actions{display:flex;gap:10px;margin-top:16px}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:3px;margin-top:12px}
+.seg button{border:0;background:none;border-radius:9px;min-height:40px;font-weight:600;cursor:pointer}
+.seg .sel{background:var(--btn);color:var(--btnInk)}
+.sum{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-top:14px}
+.sum div{display:flex;justify-content:space-between;padding:12px 16px}.sum div+div{border-top:1px solid var(--line)}
+.sum span{color:var(--muted)}
+.stack{display:grid;gap:10px;margin-top:16px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--btn);color:var(--btnInk);padding:12px 8px 12px 16px;border-radius:14px;display:flex;align-items:center;gap:6px;z-index:30;max-width:calc(100% - 32px);font-size:15px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.toast[hidden]{display:none}
+.toast button{background:none;border:0;color:inherit;font-weight:700;padding:6px 10px;cursor:pointer;text-decoration:underline}
+@media(max-width:380px){.stat{padding:14px 10px 12px}}
+
+.live.auto{border-color:var(--line)}
+.on .dot{background:var(--orange)}
+.pend{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:10px}
+.ph{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+.ph .dot{background:var(--orange)}.ph b{margin-left:auto;color:var(--ink);font-size:16px}
+.count{display:inline-block;background:var(--orange);color:#fff;border-radius:99px;font-size:12px;font-weight:700;padding:1px 8px;margin-left:8px;vertical-align:2px}
+.perm{display:flex;align-items:center;gap:10px;padding:11px 14px;font-size:15px}.perm+.perm{border-top:1px solid var(--line)}
+.perm i{width:20px;height:20px;border-radius:50%;flex:none;display:grid;place-items:center;font-style:normal;font-size:12px;font-weight:700;color:#fff;background:var(--orange)}
+.perm i.ok{background:var(--green)}
+.toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px;font-weight:600}
+.sw{width:52px;height:32px;border-radius:99px;background:var(--line);border:0;position:relative;cursor:pointer;flex:none}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:left .15s}
+.sw.on{background:var(--green)}.sw.on::after{left:23px}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <span class="brand">Fahrtenbuch</span>
+    <button class="ghost" data-act="export">Export</button>
+    <button class="ghost" data-act="settings">Einstellungen</button>
+  </header>
+  <div id="note" class="note" hidden></div>
+  <section id="live" class="live" aria-live="polite"></section>
+  <section id="pending"></section>
+  <div class="monthrow">
+    <h1 id="month"></h1>
+    <button class="round" id="prev" data-act="prev" aria-label="Vorheriger Monat">‹</button>
+    <button class="round" id="next" data-act="next" aria-label="Nächster Monat">›</button>
+  </div>
+  <section class="stats" id="stats"></section>
+  <div class="sechead"><h2>Berufliche Fahrten</h2><button class="link" data-act="add">+ Nachtragen</button></div>
+  <section id="list"></section>
+</main>
+<div id="sheet" class="sheet" hidden><div class="scrim" data-act="close"></div><form class="panel" id="form" novalidate></form></div>
+<div id="toast" class="toast" hidden role="status"></div>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const A = window.Android || null;
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nf0 = new Intl.NumberFormat('de-DE');
+const nf1 = new Intl.NumberFormat('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+const nf2 = new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2});
+const dTime = new Intl.DateTimeFormat('de-DE',{hour:'2-digit',minute:'2-digit'});
+const dDay = new Intl.DateTimeFormat('de-DE',{weekday:'short',day:'numeric',month:'long'});
+const dDate = new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'});
+const dMonth = new Intl.DateTimeFormat('de-DE',{month:'long',year:'numeric'});
+const fTime = ms => dTime.format(new Date(ms));
+const short = a => (String(a||'').split(',')[0].trim() || String(a||''));
+const num = s => { let t = String(s ?? '').trim().replace(/\s/g,''); if (!t) return null;
+  t = t.replace(/\.(?=\d{3}(?!\d))/g,'').replace(',','.'); const v = parseFloat(t); return isFinite(v) ? v : null; };
+const pad = n => String(n).padStart(2,'0');
+const toLocal = ms => { if (!ms) return ''; const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fromLocal = s => { const t = new Date(s).getTime(); return isFinite(t) ? t : null; };
+const dur = m => m < 60 ? `${m} Min.` : `${Math.floor(m/60)}:${pad(m%60)} Std.`;
+const sumKm = list => list.reduce((s,t) => s + (Number(t.km)||0), 0);
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+
+// ───────── Daten (lokal auf dem Handy)
+let S = {lastOdo:null, lastPlace:'', profile:{name:'', plate:'', rate:0.30}};
+let trips = [];
+let N = {detection:false, tracking:false, meters:0, since:0, perms:{}};
+let pending = [];
+const now0 = new Date();
+let month = new Date(now0.getFullYear(), now0.getMonth(), 1);
+let onSubmit = null, sheetKind = '';
+let exp = {yearly:false};
+
+const rate = () => Number(S.profile?.rate) > 0 ? Number(S.profile.rate) : 0.30;
+const visible = () => trips.filter(t => !t.deleted && t.start).sort((a,b) => b.start - a.start);
+
+function showNote(t){ const n = $('#note'); n.textContent = t; n.hidden = false; }
+
+function loadAll(){
+  let raw = '';
+  try { raw = A ? A.load() : (localStorage.getItem('fahrtenbuch') || ''); } catch (e) {}
+  if (!raw) return;
+  try { const d = JSON.parse(raw); if (d.S) S = {...S, ...d.S}; if (Array.isArray(d.trips)) trips = d.trips; }
+  catch (e) { showNote('Gespeicherte Daten konnten nicht gelesen werden.'); }
+}
+function persist(){
+  const json = JSON.stringify({version:1, savedAt:Date.now(), S, trips});
+  let ok = false;
+  try { ok = A ? A.save(json) : (localStorage.setItem('fahrtenbuch', json), true); } catch (e) {}
+  if (!ok) toast('Speichern fehlgeschlagen!');
+}
+function readNative(){
+  if (!A) return;
+  try { N = JSON.parse(A.status()); } catch (e) {}
+  try { pending = JSON.parse(A.pending()).sort((a,b) => b.start - a.start); } catch (e) { pending = []; }
+}
+
+let toastTimer = null;
+function toast(text){
+  const el = $('#toast'); el.textContent = text; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.hidden = true, 3000);
+}
+
+function topValues(field){
+  const c = {};
+  for (const t of visible().slice(0,80)) { const k = String(t[field]||'').trim(); if (k) c[k] = (c[k]||0) + 1; }
+  return Object.keys(c).sort((a,b) => c[b]-c[a]).slice(0,6);
+}
+
+// ───────── Darstellung
+function render(){ renderLive(); renderPending(); renderMonth(); }
+
+function permWarn(){
+  const p = N.perms || {};
+  if (!p.location) return '<br><b style="color:var(--orange)">Standort-Berechtigung fehlt – unter Einstellungen einrichten.</b>';
+  if (!p.background) return '<br><b style="color:var(--orange)">Standort steht nicht auf „Immer erlauben“ – sonst wird bei gesperrtem Handy nichts aufgezeichnet.</b>';
+  if (!p.notifications) return '<br><b style="color:var(--orange)">Mitteilungen sind aus – du wirst am Ziel nicht gefragt.</b>';
+  if (!p.battery) return '<br>Tipp: Akku-Optimierung für die App ausschalten (Einstellungen).';
+  return '';
+}
+
+function renderLive(){
+  const el = $('#live');
+  if (!A){
+    el.className = 'live';
+    el.innerHTML = `<div class="lt"><span class="dot"></span>Vorschau</div><p class="big">Automatik nur in der Android-App</p><p class="sub">Hier kannst du Fahrten nachtragen und exportieren.</p>`;
+    return;
+  }
+  if (N.tracking){
+    const mins = N.since ? Math.max(0, Math.round((Date.now() - N.since) / 60000)) : 0;
+    el.className = 'live on';
+    el.innerHTML = `<div class="lt"><span class="dot pulse"></span>Fahrt wird aufgezeichnet</div>
+      <p class="big num">${nf1.format((N.meters||0)/1000)} km</p>
+      <p class="sub">seit ${N.since ? fTime(N.since) : '–'} · ${dur(mins)} · endet automatisch nach dem Aussteigen</p>
+      <button type="button" class="btn" data-act="stop">Fahrt jetzt beenden</button>`;
+    return;
+  }
+  if (N.detection){
+    el.className = 'live';
+    el.innerHTML = `<div class="lt"><span class="dot"></span>Automatische Erkennung aktiv</div>
+      <p class="big">Fahr einfach los.</p>
+      <p class="sub">Die Aufzeichnung startet nach 1–2 Minuten Fahrt von selbst. Am Ziel fragt dich eine Mitteilung: beruflich oder privat?${permWarn()}</p>
+      <button type="button" class="btn" data-act="start">Fahrt jetzt manuell starten</button>`;
+    return;
+  }
+  el.className = 'live';
+  el.innerHTML = `<div class="lt"><span class="dot" style="background:var(--muted)"></span>Erkennung aus</div>
+    <p class="big">Einmal einrichten, danach läuft alles automatisch.</p>
+    <p class="sub">Die App fragt nacheinander nach Standort (bitte „Immer erlauben“), Körperlicher Aktivität, Mitteilungen und Akku-Ausnahme.</p>
+    <button type="button" class="btn primary xl" data-act="setup">Jetzt einrichten</button>`;
+}
+
+function renderPending(){
+  const el = $('#pending');
+  if (!pending.length){ el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="sechead"><h2>Zu bestätigen<span class="count">${pending.length}</span></h2></div>` +
+    pending.map(p => `<div class="pend"><div class="ph"><span class="dot"></span><span class="num">${esc(dDay.format(new Date(p.start)))} · ${fTime(p.start)}–${fTime(p.end)}</span><b class="num">${nf1.format(Number(p.km)||0)} km</b></div>
+      <div class="route"><div class="rl"><i class="o"></i><b></b><i class="f"></i></div><div><div class="from">${esc(p.fromAddress || 'Unbekannter Start')}</div><div class="to">${esc(p.toAddress || 'Unbekanntes Ziel')}</div></div></div>
+      <div class="two" style="margin-top:14px"><button type="button" class="btn" data-act="p-priv" data-id="${esc(p.id)}">Privat</button><button type="button" class="btn primary" data-act="p-biz" data-id="${esc(p.id)}">Beruflich</button></div></div>`).join('') +
+    '<div style="height:18px"></div>';
+}
+
+function renderMonth(){
+  $('#month').textContent = dMonth.format(month);
+  const isNow = month.getFullYear() === new Date().getFullYear() && month.getMonth() === new Date().getMonth();
+  $('#next').disabled = isNow;
+  const list = visible().filter(t => { const d = new Date(t.start); return d.getFullYear() === month.getFullYear() && d.getMonth() === month.getMonth(); });
+  const km = sumKm(list);
+  $('#stats').innerHTML = `
+    <div class="stat"><div class="sv num">${nf1.format(km)}<small>km</small></div><div class="sl">beruflich</div></div>
+    <div class="stat"><div class="sv num">${nf2.format(km*rate())}<small>€</small></div><div class="sl">à ${nf2.format(rate())} €/km</div></div>
+    <div class="stat"><div class="sv num">${list.length}</div><div class="sl">${list.length === 1 ? 'Fahrt' : 'Fahrten'}</div></div>`;
+  if (!list.length){ $('#list').innerHTML = `<div class="empty">Noch keine beruflichen Fahrten in diesem Monat.</div>`; return; }
+  const groups = [];
+  for (const t of list){ const k = new Date(t.start).toDateString(); const g = groups[groups.length-1];
+    if (g && g.k === k) g.items.push(t); else groups.push({k, day:t.start, items:[t]}); }
+  $('#list').innerHTML = groups.map(g => `<div class="day"><div class="dh"><span>${esc(dDay.format(new Date(g.day)))}</span><span class="num">${nf1.format(sumKm(g.items))} km</span></div>
+    <div class="box">${g.items.map(t => { const det = [t.purpose, t.partner].filter(x => String(x||'').trim()).join(' · ');
+      return `<button type="button" class="row" data-trip="${esc(t.id)}"><span class="rt num">${fTime(t.start)}</span>
+        <span class="rd"><b>${esc(short(t.to))}</b><span>von ${esc(short(t.from) || '–')}</span>${det ? `<em>${esc(det)}</em>` : ''}</span>
+        <span class="rk num">${nf1.format(Number(t.km)||0)} km</span></button>`; }).join('')}</div></div>`).join('');
+}
+
+// ───────── Sheets
+function openSheet(kind, html, submit, focus){
+  const f = $('#form'); f.innerHTML = html; onSubmit = submit; sheetKind = kind;
+  $('#sheet').hidden = false; document.body.classList.add('lock'); f.scrollTop = 0;
+  if (focus) setTimeout(() => f.querySelector(focus)?.focus(), 80);
+}
+function closeSheet(){ $('#sheet').hidden = true; document.body.classList.remove('lock'); onSubmit = null; sheetKind = ''; }
+const head = t => `<div class="sh"><h3>${t}</h3><button type="button" class="link small" data-act="close">Abbrechen</button></div>`;
+function fail(t){ const e = $('#err'); if (e) e.textContent = t; }
+
+let editing = null; // Fahrt, die gerade im Formular ist
+
+function tripSheet(t, mode){
+  editing = t;
+  const chips = (arr, name) => arr.length ? `<div class="chips">${arr.map(v => `<button type="button" class="chip" data-fill="${name}" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>` : '';
+  const title = mode === 'edit' ? 'Fahrt bearbeiten' : mode === 'live' ? 'Berufliche Fahrt' : 'Fahrt nachtragen';
+  openSheet('trip', `${head(title)}
+    ${mode === 'live' ? `<div class="route" style="margin:6px 0 2px"><div class="rl"><i class="o"></i><b></b><i class="f"></i></div><div><div class="from">${esc(t.from || 'Start')} · ${fTime(t.start)}</div><div class="to">${esc(t.to || 'Ziel')} · ${nf1.format(t.km||0)} km</div></div></div>` : ''}
+    <label>Anlass<input name="purpose" value="${esc(t.purpose)}" placeholder="z. B. Leuchtenmontage, Materialeinkauf" autocomplete="off"></label>${chips(topValues('purpose'),'purpose')}
+    <label>Kunde / Geschäftspartner<input name="partner" value="${esc(t.partner)}" placeholder="Name oder Firma" autocomplete="off"></label>${chips(topValues('partner'),'partner')}
+    <label>Ziel<input name="to" value="${esc(t.to)}" placeholder="Adresse, z. B. Kantstraße 5, Berlin" autocomplete="off"></label>
+    <label>Gefahrene km<input name="km" inputmode="decimal" value="${t.km != null ? nf1.format(t.km) : ''}" placeholder="oder unten km-Stände eintragen" autocomplete="off"></label>
+    <details ${mode === 'live' ? '' : 'open'}><summary>Start, Uhrzeiten &amp; km-Stand</summary>
+      <label>Start<input name="from" value="${esc(t.from)}" autocomplete="off"></label>
+      <div class="grid2"><label>Abfahrt<input type="datetime-local" name="start" value="${toLocal(t.start)}"></label>
+        <label>Ankunft<input type="datetime-local" name="end" value="${toLocal(t.end)}"></label></div>
+      <div class="grid2"><label>km-Stand Start<input name="odoStart" inputmode="numeric" value="${t.odoStart ?? ''}" autocomplete="off"></label>
+        <label>km-Stand Ende<input name="odoEnd" inputmode="numeric" value="${t.odoEnd ?? ''}" autocomplete="off"></label></div>
+      ${t.gpsKm != null ? `<p class="hint">Per GPS gemessen: ${nf1.format(t.gpsKm)} km</p>` : ''}
+    </details>
+    <label>Notiz (optional)<textarea name="note" rows="2" placeholder="z. B. Umweg wegen Baustelle">${esc(t.note)}</textarea></label>
+    ${mode === 'edit' ? '<p class="hint">Änderungen werden mit Datum und altem Wert protokolliert.</p>' : ''}
+    <p class="err" id="err"></p>
+    <div class="actions">${mode === 'edit' ? '<button type="button" class="btn danger" data-act="del">Löschen</button>' : ''}<button class="btn primary">Speichern</button></div>`,
+    fd => saveTrip(fd, t, mode), mode === 'live' ? 'input[name=purpose]' : null);
+}
+
+const FIELDS = ['start','end','from','to','km','odoStart','odoEnd','purpose','partner','note'];
+
+function saveTrip(fd, old, mode){
+  const g = k => String(fd.get(k) ?? '').trim();
+  const o = {start:fromLocal(g('start')), end:fromLocal(g('end')), from:g('from'), to:g('to'), km:num(g('km')),
+    odoStart:num(g('odoStart')), odoEnd:num(g('odoEnd')), purpose:g('purpose'), partner:g('partner'), note:g('note')};
+  if (o.km == null && o.odoStart != null && o.odoEnd != null) o.km = o.odoEnd - o.odoStart;
+  if (!o.purpose) return fail('Bitte den Anlass angeben.');
+  if (!o.to) return fail('Bitte das Ziel angeben.');
+  if (!(o.km > 0)) return fail('Bitte die gefahrenen Kilometer angeben.');
+  if (o.odoStart != null && o.odoEnd != null && o.odoEnd < o.odoStart) return fail('km-Stand Ende ist kleiner als Start.');
+  if (!o.start || !o.end) return fail('Bitte Abfahrt und Ankunft angeben.');
+  if (o.end < o.start) return fail('Die Ankunft muss nach der Abfahrt liegen.');
+  o.km = Math.round(o.km * 10) / 10;
+  const at = Date.now();
+  if (mode === 'edit'){
+    const t = trips.find(x => x.id === old.id); if (!t) return closeSheet();
+    const changes = {};
+    for (const f of FIELDS) if ((t[f] ?? null) !== (o[f] ?? null)) changes[f] = {alt: t[f] ?? null, neu: o[f] ?? null};
+    if (Object.keys(changes).length){
+      Object.assign(t, o, {updatedAt:at});
+      t.history = [...(t.history || []), {at, aktion:'geändert', changes}];
+      persist(); toast('Änderung gespeichert');
+    }
+  } else {
+    trips.push({id:newId(), ...o, gpsKm: old.gpsKm ?? null, source: mode === 'live' ? 'GPS' : 'nachgetragen',
+      deleted:false, createdAt:at, updatedAt:at, history:[{at, aktion:'erstellt'}]});
+    S.lastPlace = o.to;
+    if (o.odoEnd != null && (S.lastOdo == null || o.odoEnd > S.lastOdo)) S.lastOdo = o.odoEnd;
+    persist();
+    if (mode === 'live' && old.pendingId && A) A.removePending(old.pendingId);
+    const d = new Date(o.start); month = new Date(d.getFullYear(), d.getMonth(), 1);
+    toast('Fahrt gespeichert');
+  }
+  closeSheet(); readNative(); render();
+}
+
+function deleteTrip(btn){
+  if (!btn.dataset.sure){ btn.dataset.sure = '1'; btn.textContent = 'Wirklich löschen?'; return; }
+  const t = trips.find(x => x.id === editing?.id); closeSheet(); if (!t) return;
+  const at = Date.now();
+  t.deleted = true; t.updatedAt = at; t.history = [...(t.history || []), {at, aktion:'gelöscht'}];
+  persist(); render(); toast('Fahrt gelöscht');
+}
+
+function permRows(){
+  const p = N.perms || {};
+  const rows = [['location','Standort'],['background','Standort „Immer erlauben“'],['activity','Körperliche Aktivität'],['notifications','Mitteilungen'],['battery','Akku-Optimierung aus']];
+  return rows.map(([k,l]) => `<div class="perm"><i class="${p[k] ? 'ok' : ''}">${p[k] ? '✓' : '!'}</i>${l}</div>`).join('');
+}
+
+function settingsSheet(){
+  const p = S.profile || {};
+  openSheet('settings', `${head('Einstellungen')}
+    ${A ? `<label>Automatische Erkennung</label>
+    <div class="box" style="margin-top:6px">
+      <div class="toggle">Fahrten automatisch erkennen<button type="button" class="sw ${N.detection ? 'on' : ''}" data-act="toggle" aria-label="Automatische Erkennung"></button></div>
+      <div id="permbox" style="border-top:1px solid var(--line)">${permRows()}</div>
+    </div>
+    <div class="stack" style="margin-top:10px"><button type="button" class="btn" data-act="setup">Berechtigungen einrichten</button>
+      <button type="button" class="btn" data-act="appsettings">Android-Einstellungen der App öffnen</button></div>
+    <p class="hint">Samsung/Xiaomi: In den Android-Einstellungen der App unter „Akku“ auf „Nicht eingeschränkt“ stellen.</p>` : ''}
+    <label>Dein Name (für den Export)<input name="name" value="${esc(p.name)}" autocomplete="name"></label>
+    <label>Kennzeichen<input name="plate" value="${esc(p.plate)}" placeholder="B-XY 1234" autocomplete="off"></label>
+    <label>Kilometersatz in €<input name="rate" inputmode="decimal" value="${nf2.format(rate())}"></label>
+    <label>Aktueller km-Stand (optional)<input name="odo" inputmode="numeric" value="${S.lastOdo ?? ''}" autocomplete="off"></label>
+    <div class="actions"><button class="btn primary">Speichern</button></div>
+    <p class="hint">Deine Fahrten liegen auf diesem Handy. Mach ab und zu unter Export eine Datensicherung.</p>`,
+    fd => { const r = num(fd.get('rate'));
+      S.profile = {name:String(fd.get('name')||'').trim(), plate:String(fd.get('plate')||'').trim().toUpperCase(), rate: r > 0 ? r : 0.30};
+      S.lastOdo = num(fd.get('odo'));
+      persist(); closeSheet(); render(); toast('Gespeichert'); });
+}
+function refreshSettingsLive(){
+  const pb = $('#permbox'); if (pb) pb.innerHTML = permRows();
+  const sw = document.querySelector('.sw'); if (sw) sw.classList.toggle('on', !!N.detection);
+}
+
+// ───────── Export
+function expRange(){
+  const y = month.getFullYear(), m = month.getMonth();
+  return exp.yearly ? [new Date(y,0,1).getTime(), new Date(y+1,0,1).getTime(), String(y), `Fahrten_${y}`]
+                    : [new Date(y,m,1).getTime(), new Date(y,m+1,1).getTime(), dMonth.format(month), `Fahrten_${y}-${pad(m+1)}`];
+}
+function expList(){ const [a,b] = expRange(); return visible().filter(t => t.start >= a && t.start < b).sort((x,y) => x.start - y.start); }
+
+function exportSheet(){
+  const [, , label] = expRange(); const list = expList(); const km = sumKm(list); const dis = list.length ? '' : 'disabled';
+  openSheet('export', `${head('Export')}
+    <div class="seg"><button type="button" class="${exp.yearly ? '' : 'sel'}" data-act="ex-m">${esc(dMonth.format(month))}</button><button type="button" class="${exp.yearly ? 'sel' : ''}" data-act="ex-y">Ganzes Jahr ${month.getFullYear()}</button></div>
+    <div class="sum"><div><span>Zeitraum</span><b>${esc(label)}</b></div><div><span>Berufliche Fahrten</span><b class="num">${list.length}</b></div>
+      <div><span>Kilometer</span><b class="num">${nf1.format(km)} km</b></div><div><span>Betrag (${nf2.format(rate())} €/km)</span><b class="num">${nf2.format(km*rate())} €</b></div></div>
+    <p class="hint">Der Bericht enthält je Fahrt Datum, Uhrzeit, Start, Ziel, Anlass, Kunde, km-Stände und Kilometer.</p>
+    <div class="stack">
+      <button type="button" class="btn primary" data-act="ex-pdf" ${dis}>Als PDF speichern</button>
+      <button type="button" class="btn" data-act="ex-csv" ${dis}>CSV für Excel teilen</button>
+      <button type="button" class="btn" data-act="ex-backup">Datensicherung teilen</button>
+    </div>`, null);
+}
+
+function csv(list){
+  const q = s => `"${String(s ?? '').replace(/"/g,'""')}"`;
+  const rows = ['Datum;Abfahrt;Ankunft;Start;Ziel;Anlass;Kunde/Partner;km-Stand Start;km-Stand Ende;km;Betrag EUR;Notiz;Erfassung'];
+  for (const t of list) rows.push([dDate.format(new Date(t.start)), fTime(t.start), fTime(t.end), q(t.from), q(t.to), q(t.purpose), q(t.partner),
+    t.odoStart ?? '', t.odoEnd ?? '', nf1.format(t.km).replace(/\./g,''), nf2.format(t.km*rate()).replace(/\./g,''), q(t.note), t.source || ''].join(';'));
+  return '﻿' + rows.join('\r\n');
+}
+
+function reportHtml(list, label){
+  const p = S.profile || {}; const km = sumKm(list);
+  const meta = [`Zeitraum: ${label}`, p.name ? `Fahrer: ${p.name}` : '', p.plate ? `Fahrzeug: ${p.plate} (Privatfahrzeug)` : ''].filter(Boolean).map(esc).join(' &nbsp;|&nbsp; ');
+  return `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Nachweis beruflicher Fahrten ${esc(label)}</title>
+<style>@page{size:A4 landscape;margin:12mm}body{font:9.5pt/1.35 Arial,Helvetica,sans-serif;color:#111;margin:0}h1{font-size:15pt;margin:0 0 4px}
+p{margin:0 0 10px}table{width:100%;border-collapse:collapse}th,td{border-bottom:.5pt solid #bbb;padding:4px 5px;text-align:left;vertical-align:top}
+th{background:#eee;font-size:8.5pt}td.n,th.n{text-align:right;white-space:nowrap}tfoot td{font-weight:bold;border-top:1pt solid #333;border-bottom:0}
+.f{margin-top:12px;font-size:8pt;color:#555}</style></head><body>
+<h1>Nachweis beruflicher Fahrten</h1><p>${meta}</p>
+<table><thead><tr><th>Datum</th><th>Zeit</th><th>Start</th><th>Ziel</th><th>Anlass</th><th>Kunde / Partner</th><th class="n">km-Stand</th><th class="n">km</th></tr></thead><tbody>
+${list.map(t => `<tr><td>${dDate.format(new Date(t.start))}</td><td>${fTime(t.start)}–${fTime(t.end)}</td><td>${esc(t.from)}</td><td>${esc(t.to)}</td>
+<td>${esc(t.purpose)}${t.note ? ` (${esc(t.note)})` : ''}</td><td>${esc(t.partner)}</td><td class="n">${t.odoStart != null ? nf0.format(t.odoStart) : ''}${t.odoEnd != null ? ' – ' + nf0.format(t.odoEnd) : ''}</td><td class="n">${nf1.format(t.km)}</td></tr>`).join('')}
+</tbody><tfoot><tr><td colspan="6">${list.length} Fahrten · ${nf1.format(km)} km × ${nf2.format(rate())} € = ${nf2.format(km*rate())} €</td><td></td><td class="n">${nf1.format(km)}</td></tr></tfoot></table>
+<p class="f">Erstellt am ${dDate.format(new Date())}. Fahrten wurden zeitnah erfasst (GPS bzw. nachgetragen); Änderungen sind mit Datum protokolliert.</p></body></html>`;
+}
+
+function doExport(kind){
+  const [, , label, stem] = expRange(); const list = expList();
+  if (!A){ toast('Export nur in der Android-App.'); return; }
+  if (kind === 'pdf' && list.length) A.print(reportHtml(list, label), `Fahrten ${label}`);
+  else if (kind === 'csv' && list.length) A.share(`${stem}.csv`, 'text/csv', csv(list));
+  else if (kind === 'backup') A.share(`Fahrtenbuch-Sicherung_${toLocal(Date.now()).slice(0,10)}.json`, 'application/json', JSON.stringify({version:1, S, trips}, null, 1));
+}
+
+// ───────── Ereignisse
+document.addEventListener('click', e => {
+  const fill = e.target.closest('[data-fill]');
+  if (fill){ const i = $('#form').elements[fill.dataset.fill]; if (i){ i.value = fill.dataset.v; } return; }
+  const row = e.target.closest('[data-trip]');
+  if (row){ const t = trips.find(x => x.id === row.dataset.trip); if (t) tripSheet(t, 'edit'); return; }
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'close') closeSheet();
+  else if (act === 'setup'){ if (A) A.setup(); }
+  else if (act === 'appsettings'){ if (A) A.openAppSettings(); }
+  else if (act === 'toggle'){ if (!A) return; if (N.detection){ A.disableDetection(); readNative(); refreshSettingsLive(); render(); } else A.setup(); }
+  else if (act === 'start'){ if (A){ A.startTrip(); toast('Aufzeichnung gestartet'); setTimeout(() => { readNative(); render(); }, 1200); } }
+  else if (act === 'stop'){ if (A){ A.stopTrip(); toast('Fahrt wird beendet …'); setTimeout(() => { readNative(); render(); }, 2500); } }
+  else if (act === 'p-priv'){ if (A){ A.removePending(b.dataset.id); readNative(); render(); toast('Privatfahrt – nicht gespeichert'); } }
+  else if (act === 'p-biz'){ openPending(b.dataset.id); }
+  else if (act === 'add'){ const end = Date.now(); tripSheet({start:end - 30*60000, end, from:S.lastPlace, to:'', purpose:'', partner:'', note:''}, 'new'); }
+  else if (act === 'del') deleteTrip(b);
+  else if (act === 'prev'){ month = new Date(month.getFullYear(), month.getMonth() - 1, 1); renderMonth(); }
+  else if (act === 'next'){ month = new Date(month.getFullYear(), month.getMonth() + 1, 1); renderMonth(); }
+  else if (act === 'settings') settingsSheet();
+  else if (act === 'export'){ exp.yearly = false; exportSheet(); }
+  else if (act === 'ex-m'){ exp.yearly = false; exportSheet(); }
+  else if (act === 'ex-y'){ exp.yearly = true; exportSheet(); }
+  else if (act === 'ex-pdf') doExport('pdf');
+  else if (act === 'ex-csv') doExport('csv');
+  else if (act === 'ex-backup') doExport('backup');
+});
+
+$('#form').addEventListener('submit', e => { e.preventDefault(); if (onSubmit) onSubmit(new FormData(e.target)); });
+$('#form').addEventListener('input', e => {
+  const f = e.currentTarget.elements; if (!f.odoStart || !f.odoEnd || !f.km) return;
+  if (e.target.name === 'odoStart' || e.target.name === 'odoEnd'){
+    const a = num(f.odoStart.value), b = num(f.odoEnd.value);
+    if (a != null && b != null && b > a) f.km.value = nf1.format(b - a);
+  }
+});
+
+function openPending(id){
+  readNative();
+  const p = pending.find(x => x.id === id);
+  if (!p){ render(); return; }
+  tripSheet({start:p.start, end:p.end, from:p.fromAddress, to:p.toAddress, km:p.km, gpsKm:p.km, purpose:'', partner:'', note:'', pendingId:p.id}, 'live');
+}
+window.openPending = id => { if (sheetKind === 'trip') return; openPending(id); };
+window.refreshNative = () => { readNative(); render(); if (sheetKind === 'settings') refreshSettingsLive(); };
+window.onBack = () => { if (!$('#sheet').hidden){ closeSheet(); return true; } return false; };
+
+let lastSig = '';
+setInterval(() => {
+  if (!A || document.visibilityState !== 'visible') return;
+  readNative();
+  const sig = JSON.stringify([N.tracking, N.detection, Math.round((N.meters||0)/100), pending.map(p => p.id)]);
+  if (sig !== lastSig){ lastSig = sig; renderLive(); renderPending(); if (sheetKind === 'settings') refreshSettingsLive(); }
+}, 3000);
+
+loadAll();
+readNative();
+render();
+}
+</script>
+</body>
+</html>
