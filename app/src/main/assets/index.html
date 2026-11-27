@@ -132,6 +132,11 @@ body.selon .toast{bottom:92px}
 .chk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:15px;font-weight:500;color:var(--ink)}
 .chk input{width:22px;height:22px;margin:0;flex:none;accent-color:#15171A}
 .sechead{gap:8px;align-items:center}.sechead h2{white-space:nowrap}.sechead span{white-space:nowrap}.sechead .link{padding:10px 2px}
+.via{font-size:13.5px;color:var(--muted);margin:8px 0 0 24px}
+.stoplist{margin:6px 0 0;padding:0;list-style:none;font-size:14px}.stoplist li{padding:6px 0;border-top:1px solid var(--line)}
+.stoplist li:first-child{border-top:0}.stoplist span{color:var(--muted)}
+.paused{border-color:#BFD3C7}.paused .dot{background:var(--green)}
+.ver{font-size:12.5px;color:var(--muted);text-align:center;margin-top:18px}
 </style>
 </head>
 <body>
@@ -255,6 +260,7 @@ function mergeSelected(){
   const m = {id:newId(), start:first.start, end:Math.max(...list.map(t => t.end || t.start)), from:first.from, to:last.to,
     km:Math.round(sumKm(list)*10)/10, odoStart: odoS.length ? Math.min(...odoS) : null, odoEnd: odoE.length ? Math.max(...odoE) : null,
     purpose:uniq('purpose'), partner:uniq('partner'), note:uniq('note'),
+    stops: list.flatMap((t, i) => [...(Array.isArray(t.stops) ? t.stops : []), ...(i < list.length - 1 ? [{address:t.to, from:t.end, until:list[i+1].start, lat:t.toLat ?? null, lng:t.toLng ?? null}] : [])]),
     fromLat:first.fromLat ?? null, fromLng:first.fromLng ?? null, toLat:last.toLat ?? null, toLng:last.toLng ?? null,
     gpsKm: list.every(t => t.gpsKm != null) ? Math.round(list.reduce((s,t) => s + t.gpsKm, 0)*10)/10 : null,
     source:'zusammengelegt', deleted:false, createdAt:at, updatedAt:at,
@@ -280,12 +286,20 @@ function renderLive(){
     el.innerHTML = `<div class="lt"><span class="dot"></span>Vorschau</div><p class="big">Automatik nur in der Android-App</p><p class="sub">Hier kannst du Fahrten nachtragen und exportieren.</p>`;
     return;
   }
+  if (N.tracking && N.paused){
+    el.className = 'live paused';
+    el.innerHTML = `<div class="lt"><span class="dot"></span>Pause seit ${fTime(N.paused)}</div>
+      <p class="big">Fahrt pausiert</p>
+      <p class="sub">${nf1.format((N.meters||0)/1000)} km bisher. Beim Losfahren geht dieselbe Fahrt automatisch weiter. Nach 4 Std. endet sie von selbst.</p>
+      <div class="two"><button type="button" class="btn" data-act="stop">Fahrt beenden</button><button type="button" class="btn primary" data-act="continue">Weiter</button></div>`;
+    return;
+  }
   if (N.tracking && N.asking){
     el.className = 'live on';
     el.innerHTML = `<div class="lt"><span class="dot pulse"></span>Angehalten seit ${fTime(N.asking)}</div>
       <p class="big">Fahrt beenden?</p>
-      <p class="sub">${nf1.format((N.meters||0)/1000)} km bisher. Fährst du weiter, läuft dieselbe Fahrt weiter. Ohne Antwort endet sie nach ${N.autoEndMin || 15} Min. Stillstand.</p>
-      <div class="two"><button type="button" class="btn" data-act="continue">Weiterfahren</button><button type="button" class="btn primary" data-act="stop">Fahrt beenden</button></div>`;
+      <p class="sub">Längerer Halt? Dann „Pause“ – dann endet nichts. Fährst du einfach weiter, läuft die Fahrt weiter. Ohne Antwort endet sie nach ${N.autoEndMin || 20} Min. Stillstand.</p>
+      <div class="two"><button type="button" class="btn" data-act="pause">Pause</button><button type="button" class="btn primary" data-act="stop">Fahrt beenden</button></div>`;
     return;
   }
   if (N.tracking){
@@ -293,8 +307,9 @@ function renderLive(){
     el.className = 'live on';
     el.innerHTML = `<div class="lt"><span class="dot pulse"></span>Fahrt wird aufgezeichnet</div>
       <p class="big num">${nf1.format((N.meters||0)/1000)} km</p>
-      <p class="sub">seit ${N.since ? fTime(N.since) : '–'} · ${dur(mins)} · beim Anhalten fragen wir, ob die Fahrt zu Ende ist</p>
-      <button type="button" class="btn" data-act="stop">Fahrt jetzt beenden</button>`;
+      <p class="sub">seit ${N.since ? fTime(N.since) : '–'} · ${dur(mins)}${N.stops ? ` · ${N.stops} Zwischenstopp${N.stops > 1 ? 's' : ''}` : ''}. Beim Anhalten fragen wir nach.</p>
+      <div class="two"><button type="button" class="btn" data-act="pause">Pause</button><button type="button" class="btn primary" data-act="stop">Fahrt beenden</button></div>
+      <button type="button" class="link small" data-act="discard" style="margin-top:6px">Verwerfen – privat oder ich fahre nicht</button>`;
     return;
   }
   if (N.detection){
@@ -320,6 +335,7 @@ function renderPending(){
     pending.map(p => sm ? `<div class="pend selm ${sel.ids.has(p.id) ? 'picked' : ''}" data-selid="${esc(p.id)}"><div class="ph"><span class="ck ${sel.ids.has(p.id) ? 'on' : ''}">${sel.ids.has(p.id) ? '✓' : ''}</span><span class="num">${esc(dDay.format(new Date(p.start)))} · ${fTime(p.start)}–${fTime(p.end)}</span><b class="num">${nf1.format(Number(p.km)||0)} km</b></div>
       <div class="route"><div class="rl"><i class="o"></i><b></b><i class="f"></i></div><div><div class="from">${esc(p.fromAddress || 'Unbekannter Start')}</div><div class="to">${esc(p.toAddress || 'Unbekanntes Ziel')}</div></div></div></div>` : `<div class="pend"><div class="ph"><span class="dot"></span>${p.merged ? '<span>zusammengelegt ·</span>' : ''}<span class="num">${esc(dDay.format(new Date(p.start)))} · ${fTime(p.start)}–${fTime(p.end)}</span><b class="num">${nf1.format(Number(p.km)||0)} km</b></div>
       <div class="route"><div class="rl"><i class="o"></i><b></b><i class="f"></i></div><div><div class="from">${esc(p.fromAddress || 'Unbekannter Start')}</div><div class="to">${esc(p.toAddress || 'Unbekanntes Ziel')}</div></div></div>
+      ${stopsText(p.stops) ? `<p class="via">über ${esc(stopsText(p.stops))}</p>` : ''}
       <div class="two" style="margin-top:14px"><button type="button" class="btn" data-act="p-priv" data-id="${esc(p.id)}">Privat</button><button type="button" class="btn primary" data-act="p-biz" data-id="${esc(p.id)}">Beruflich</button></div></div>`).join('') +
     '<div style="height:18px"></div>';
 }
@@ -340,7 +356,7 @@ function renderMonth(){
   for (const t of list){ const k = new Date(t.start).toDateString(); const g = groups[groups.length-1];
     if (g && g.k === k) g.items.push(t); else groups.push({k, day:t.start, items:[t]}); }
   $('#list').innerHTML = groups.map(g => `<div class="day"><div class="dh"><span>${esc(dDay.format(new Date(g.day)))}</span><span class="num">${nf1.format(sumKm(g.items))} km</span></div>
-    <div class="box">${g.items.map(t => { const det = [t.purpose, t.partner].filter(x => String(x||'').trim()).join(' · ');
+    <div class="box">${g.items.map(t => { const det = [stopsText(t.stops) ? 'über ' + stopsText(t.stops) : '', t.purpose, t.partner].filter(x => String(x||'').trim()).join(' · ');
       const tm = sel.mode === 'trips', on = sel.ids.has(t.id);
       return `<button type="button" class="row ${tm ? 'selm' : ''} ${on ? 'picked' : ''}" data-trip="${esc(t.id)}">${tm ? `<span class="ck ${on ? 'on' : ''}">${on ? '✓' : ''}</span>` : ''}<span class="rt num">${fTime(t.start)}</span>
         <span class="rd"><b>${esc(short(t.to))}</b><span>von ${esc(short(t.from) || '–')}</span>${det ? `<em>${esc(det)}</em>` : ''}</span>
@@ -365,6 +381,7 @@ function tripSheet(t, mode){
   const title = mode === 'edit' ? 'Fahrt bearbeiten' : mode === 'live' ? 'Berufliche Fahrt' : 'Fahrt nachtragen';
   openSheet('trip', `${head(title)}
     ${mode === 'live' ? `<div class="route" style="margin:6px 0 2px"><div class="rl"><i class="o"></i><b></b><i class="f"></i></div><div><div class="from">${esc(t.from || 'Start')} · ${fTime(t.start)}</div><div class="to">${esc(t.to || 'Ziel')} · ${nf1.format(t.km||0)} km</div></div></div>` : ''}
+    ${Array.isArray(t.stops) && t.stops.length ? `<label>Zwischenstopps</label><ul class="stoplist">${t.stops.map(x => `<li>${esc(x.address)} <span class="num">${x.from ? fTime(x.from) : ''}${x.until ? '–' + fTime(x.until) : ''}</span></li>`).join('')}</ul><p class="hint">Trag im Anlass ein, was du an den Stopps gemacht hast, z. B. „Material Bauhaus, Nikolai abgeholt, Lieferung Remova, Montage Kunde“.</p>` : ''}
     <label>Anlass<input name="purpose" value="${esc(t.purpose)}" placeholder="z. B. Leuchtenmontage, Materialeinkauf" autocomplete="off"></label>${chips(topValues('purpose'),'purpose')}
     <label>Kunde / Geschäftspartner<input name="partner" value="${esc(t.partner)}" placeholder="Name oder Firma" autocomplete="off"></label>${chips(topValues('partner'),'partner')}
     <label>Ziel<input name="to" value="${esc(t.to)}" placeholder="Adresse, z. B. Kantstraße 5, Berlin" autocomplete="off"></label>
@@ -412,6 +429,9 @@ window.onRoute = (id, json) => {
   toast(`Heimweg hinzugefügt: ${nf1.format(km)} km`);
 };
 
+const stopsText = st => (Array.isArray(st) ? st : []).map(x => short(x.address)).filter(Boolean).join(', ');
+const stopsFull = st => (Array.isArray(st) ? st : []).map(x => `${x.address || ''}${x.from ? ` (${fTime(x.from)}${x.until ? '–' + fTime(x.until) : ''})` : ''}`).join('; ');
+
 const FIELDS = ['start','end','from','to','km','odoStart','odoEnd','purpose','partner','note'];
 
 function saveTrip(fd, old, mode){
@@ -437,7 +457,7 @@ function saveTrip(fd, old, mode){
       persist(); toast('Änderung gespeichert');
     }
   } else {
-    const created = {id:newId(), ...o, gpsKm: old.gpsKm ?? null,
+    const created = {id:newId(), ...o, stops: Array.isArray(old.stops) ? old.stops : [], gpsKm: old.gpsKm ?? null,
       fromLat:old.fromLat ?? null, fromLng:old.fromLng ?? null, toLat:old.toLat ?? null, toLng:old.toLng ?? null, source: mode === 'live' ? 'GPS' : 'nachgetragen',
       deleted:false, createdAt:at, updatedAt:at, history:[{at, aktion:'erstellt'}]};
     trips.push(created);
@@ -477,7 +497,7 @@ function settingsSheet(){
     <div class="stack" style="margin-top:10px"><button type="button" class="btn" data-act="setup">Berechtigungen einrichten</button>
       <button type="button" class="btn" data-act="appsettings">Android-Einstellungen der App öffnen</button></div>
     <label>Fahrt automatisch beenden nach Stillstand von</label>
-    <div class="opts">${[10,15,20,30].map(m => `<button type="button" class="${(N.autoEndMin||15) === m ? 'sel' : ''}" data-act="autoend" data-min="${m}">${m} Min.</button>`).join('')}</div>
+    <div class="opts">${[10,15,20,30].map(m => `<button type="button" class="${(N.autoEndMin||20) === m ? 'sel' : ''}" data-act="autoend" data-min="${m}">${m} Min.</button>`).join('')}</div>
     <p class="hint">Beim Anhalten wirst du zuerst gefragt. Ohne Antwort endet die Fahrt erst nach dieser Zeit.</p>
     <p class="hint">Samsung/Xiaomi: In den Android-Einstellungen der App unter „Akku“ auf „Nicht eingeschränkt“ stellen.</p>` : ''}
     <label>Wohnadresse (für „Heimweg hinzufügen“)<input name="home" value="${esc(p.home)}" placeholder="Straße Nr., PLZ Ort" autocomplete="street-address"></label>
@@ -486,6 +506,7 @@ function settingsSheet(){
     <label>Kilometersatz in €<input name="rate" inputmode="decimal" value="${nf2.format(rate())}"></label>
     <label>Aktueller km-Stand (optional)<input name="odo" inputmode="numeric" value="${S.lastOdo ?? ''}" autocomplete="off"></label>
     <div class="actions"><button class="btn primary">Speichern</button></div>
+    <p class="ver">Fahrtenbuch Version ${esc(N.version || '–')}</p>
     <p class="hint">Deine Fahrten liegen auf diesem Handy. Mach ab und zu unter Export eine Datensicherung.</p>`,
     fd => { const r = num(fd.get('rate'));
       S.profile = {home:String(fd.get('home')||'').trim(), name:String(fd.get('name')||'').trim(), plate:String(fd.get('plate')||'').trim().toUpperCase(), rate: r > 0 ? r : 0.30};
@@ -522,8 +543,8 @@ function exportSheet(){
 
 function csv(list){
   const q = s => `"${String(s ?? '').replace(/"/g,'""')}"`;
-  const rows = ['Datum;Abfahrt;Ankunft;Start;Ziel;Anlass;Kunde/Partner;km-Stand Start;km-Stand Ende;km;Betrag EUR;Notiz;Erfassung'];
-  for (const t of list) rows.push([dDate.format(new Date(t.start)), fTime(t.start), fTime(t.end), q(t.from), q(t.to), q(t.purpose), q(t.partner),
+  const rows = ['Datum;Abfahrt;Ankunft;Start;Zwischenstopps;Ziel;Anlass;Kunde/Partner;km-Stand Start;km-Stand Ende;km;Betrag EUR;Notiz;Erfassung'];
+  for (const t of list) rows.push([dDate.format(new Date(t.start)), fTime(t.start), fTime(t.end), q(t.from), q(stopsFull(t.stops)), q(t.to), q(t.purpose), q(t.partner),
     t.odoStart ?? '', t.odoEnd ?? '', nf1.format(t.km).replace(/\./g,''), nf2.format(t.km*rate()).replace(/\./g,''), q(t.note), t.source || ''].join(';'));
   return '﻿' + rows.join('\r\n');
 }
@@ -538,7 +559,7 @@ th{background:#eee;font-size:8.5pt}td.n,th.n{text-align:right;white-space:nowrap
 .f{margin-top:12px;font-size:8pt;color:#555}</style></head><body>
 <h1>Nachweis beruflicher Fahrten</h1><p>${meta}</p>
 <table><thead><tr><th>Datum</th><th>Zeit</th><th>Start</th><th>Ziel</th><th>Anlass</th><th>Kunde / Partner</th><th class="n">km-Stand</th><th class="n">km</th></tr></thead><tbody>
-${list.map(t => `<tr><td>${dDate.format(new Date(t.start))}</td><td>${fTime(t.start)}–${fTime(t.end)}</td><td>${esc(t.from)}</td><td>${esc(t.to)}</td>
+${list.map(t => `<tr><td>${dDate.format(new Date(t.start))}</td><td>${fTime(t.start)}–${fTime(t.end)}</td><td>${esc(t.from)}</td><td>${esc(t.to)}${stopsText(t.stops) ? `<br><small>über: ${esc(stopsFull(t.stops))}</small>` : ''}</td>
 <td>${esc(t.purpose)}${t.note ? ` (${esc(t.note)})` : ''}</td><td>${esc(t.partner)}</td><td class="n">${t.odoStart != null ? nf0.format(t.odoStart) : ''}${t.odoEnd != null ? ' – ' + nf0.format(t.odoEnd) : ''}</td><td class="n">${nf1.format(t.km)}</td></tr>`).join('')}
 </tbody><tfoot><tr><td colspan="6">${list.length} Fahrten · ${nf1.format(km)} km × ${nf2.format(rate())} € = ${nf2.format(km*rate())} €</td><td></td><td class="n">${nf1.format(km)}</td></tr></tfoot></table>
 <p class="f">Erstellt am ${dDate.format(new Date())}. Fahrten wurden zeitnah erfasst (GPS bzw. nachgetragen); Änderungen sind mit Datum protokolliert.</p></body></html>`;
@@ -570,6 +591,8 @@ document.addEventListener('click', e => {
   else if (act === 'sel-trips') startSel('trips');
   else if (act === 'sel-cancel') endSel();
   else if (act === 'sel-merge') mergeSelected();
+  else if (act === 'pause'){ if (A){ A.pauseTrip(); toast('Pause – Fahrt läuft beim Losfahren weiter'); setTimeout(() => { readNative(); render(); }, 900); } }
+  else if (act === 'discard'){ if (A){ A.discardTrip(); toast('Verworfen – Erkennung ruht bis zum Aussteigen'); setTimeout(() => { readNative(); render(); }, 1500); } }
   else if (act === 'continue'){ if (A){ A.continueTrip(); toast('Fahrt läuft weiter'); setTimeout(() => { readNative(); render(); }, 1000); } }
   else if (act === 'autoend'){ if (A){ A.setAutoEnd(Number(b.dataset.min)); readNative(); document.querySelectorAll('[data-act=autoend]').forEach(x => x.classList.toggle('sel', x === b)); toast(`Endet nach ${b.dataset.min} Min. Stillstand`); } }
   else if (act === 'ex-import'){ if (A) A.importBackup(); else toast('Import nur in der Android-App.'); }
@@ -607,7 +630,7 @@ function openPending(id){
   readNative();
   const p = pending.find(x => x.id === id);
   if (!p){ render(); return; }
-  tripSheet({start:p.start, end:p.end, from:p.fromAddress, to:p.toAddress, km:p.km, gpsKm:p.km, purpose:'', partner:'', note:'', pendingId:p.id,
+  tripSheet({start:p.start, end:p.end, from:p.fromAddress, to:p.toAddress, km:p.km, gpsKm:p.km, purpose:'', partner:'', note:'', pendingId:p.id, stops:p.stops || [],
     fromLat:p.fromLat ?? null, fromLng:p.fromLng ?? null, toLat:p.toLat ?? null, toLng:p.toLng ?? null}, 'live');
 }
 window.openPending = id => { if (sheetKind === 'trip') return; openPending(id); };

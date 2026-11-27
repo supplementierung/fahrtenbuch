@@ -198,6 +198,9 @@ class MainActivity : Activity() {
         o.put("meters", TrackingService.currentMeters)
         o.put("since", TrackingService.trackingSince)
         o.put("asking", TrackingService.askingSince)
+        o.put("paused", TrackingService.pausedSince)
+        o.put("stops", TrackingService.stopCount)
+        o.put("version", try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" })
         o.put("autoEndMin", TripStore.autoEndMinutes(this))
         val p = JSONObject()
         p.put("location", has(Manifest.permission.ACCESS_FINE_LOCATION))
@@ -252,12 +255,24 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun startTrip() {
+            TripStore.clearSnooze(this@MainActivity)
             runOnUiThread { TrackingService.start(this@MainActivity) }
         }
 
         @JavascriptInterface
         fun stopTrip() {
             runOnUiThread { TrackingService.stopNow(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun pauseTrip() {
+            runOnUiThread { TrackingService.pauseNow(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun discardTrip() {
+            TripStore.snoozeUntilExit(this@MainActivity)
+            runOnUiThread { TrackingService.discardNow(this@MainActivity) }
         }
 
         @JavascriptInterface

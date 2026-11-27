@@ -46,6 +46,12 @@ object Detection {
         }
     }
 
+    /** Neu anmelden – sitzt man gerade im Auto, meldet Android das sofort wieder. */
+    fun restart(c: Context) {
+        stop(c)
+        start(c)
+    }
+
     @SuppressLint("MissingPermission")
     fun stop(c: Context) {
         try {
@@ -65,8 +71,12 @@ class ActivityTransitionReceiver : BroadcastReceiver() {
         val result = ActivityTransitionResult.extractResult(intent) ?: return
         val last = result.transitionEvents.lastOrNull { it.activityType == DetectedActivity.IN_VEHICLE } ?: return
         when (last.transitionType) {
-            ActivityTransition.ACTIVITY_TRANSITION_ENTER -> TrackingService.start(context)
-            ActivityTransition.ACTIVITY_TRANSITION_EXIT -> TrackingService.signalVehicleExit(context)
+            ActivityTransition.ACTIVITY_TRANSITION_ENTER ->
+                if (!TripStore.isSnoozed(context) || TrackingService.isRunning) TrackingService.start(context)
+            ActivityTransition.ACTIVITY_TRANSITION_EXIT -> {
+                TripStore.clearSnooze(context)
+                TrackingService.signalVehicleExit(context)
+            }
         }
     }
 }

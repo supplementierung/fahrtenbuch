@@ -63,6 +63,19 @@ object TripStore {
             .put("fromAddress", first.optString("fromAddress"))
             .put("toAddress", last.optString("toAddress"))
             .put("merged", pick.size)
+        // Zwischenstopps aller Teile + die Zwischenziele der Teilfahrten, in zeitlicher Reihenfolge
+        val st = JSONArray()
+        pick.forEachIndexed { i, o ->
+            val inner = o.optJSONArray("stops")
+            if (inner != null) for (j in 0 until inner.length()) st.put(inner.getJSONObject(j))
+            if (i < pick.size - 1) {
+                val nxt = pick[i + 1]
+                val s = JSONObject().put("address", o.optString("toAddress")).put("from", o.optLong("end")).put("until", nxt.optLong("start"))
+                if (o.has("toLat")) s.put("lat", o.optDouble("toLat")).put("lng", o.optDouble("toLng"))
+                st.put(s)
+            }
+        }
+        m.put("stops", st)
         for (k in listOf("fromLat", "fromLng")) if (first.has(k)) m.put(k, first.optDouble(k))
         for (k in listOf("toLat", "toLng")) if (last.has(k)) m.put(k, last.optDouble(k))
         rest.put(m)
@@ -70,7 +83,21 @@ object TripStore {
         return id
     }
 
-    fun autoEndMinutes(c: Context) = prefs(c).getInt("auto_end_min", 15)
+    fun autoEndMinutes(c: Context) = prefs(c).getInt("auto_end_min", 20)
+
+    /** „Ich fahre nicht" / „Privat": Erkennung schweigt, bis man aussteigt (höchstens 3 Std.). */
+    fun snoozeUntilExit(c: Context) {
+        prefs(c).edit().putLong("snooze_at", System.currentTimeMillis()).apply()
+    }
+
+    fun isSnoozed(c: Context): Boolean {
+        val at = prefs(c).getLong("snooze_at", 0L)
+        return at > 0 && System.currentTimeMillis() - at < 3 * 60 * 60_000L
+    }
+
+    fun clearSnooze(c: Context) {
+        prefs(c).edit().remove("snooze_at").apply()
+    }
 
     fun setAutoEndMinutes(c: Context, min: Int) {
         prefs(c).edit().putInt("auto_end_min", min.coerceIn(5, 60)).apply()

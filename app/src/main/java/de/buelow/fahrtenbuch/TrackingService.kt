@@ -1,6 +1,7 @@
 package de.buelow.fahrtenbuch
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,14 +27,25 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
- * Zeichnet eine Fahrt per GPS auf (Vordergrund-Dienst mit dezenter Mitteilung),
- * erkennt das Ende und fragt dann per Mitteilung: „Beruflich oder privat?"
+ * Zeichnet eine Fahrt per GPS auf.
+ *
+ * Ablauf:
+ *  - Start: Android meldet „im Fahrzeug" → Mitteilung „Fahrt erkannt" (Ich fahre nicht / Privat / Pause).
+ *  - Anhalten (≥ 3 Min. Stillstand, oder ausgestiegen + 1 Min.): Frage „Fahrt beenden?" (Beenden / Pause / Weiter).
+ *    Fährt man weiter, läuft dieselbe Fahrt weiter; der Halt wird als Zwischenstopp gemerkt.
+ *  - Ohne Antwort: Ende nach einstellbarem Stillstand (Standard 20 Min.), vorher wird das GPS nochmal geprüft.
+ *  - Pause: GPS weitgehend aus, kein automatisches Ende; Losfahren setzt die Fahrt automatisch fort.
+ *    Spätestens nach 4 Std. endet die Fahrt (Ende = Beginn der Pause).
+ *  - GPS-Aussetzer (Tunnel, Handy in der Tasche) zählen NICHT als Stillstand.
  */
 class TrackingService : Service() {
 
@@ -42,35 +54,44 @@ class TrackingService : Service() {
         const val ACTION_VEHICLE_EXIT = "de.buelow.fahrtenbuch.VEHICLE_EXIT"
         const val ACTION_STOP = "de.buelow.fahrtenbuch.STOP"
         const val ACTION_DISCARD = "de.buelow.fahrtenbuch.DISCARD"
+        const val ACTION_NOT_DRIVING = "de.buelow.fahrtenbuch.NOT_DRIVING"
         const val ACTION_CONTINUE = "de.buelow.fahrtenbuch.CONTINUE"
+        const val ACTION_PAUSE = "de.buelow.fahrtenbuch.PAUSE"
         const val CHANNEL_TRACKING = "fahrt_erkannt"
         const val CHANNEL_TRIPS = "trips"
         private const val NOTIF_TRACKING = 1001
         private const val NOTIF_ASK = 1002
 
-        private const val MIN_TRIP_METERS = 500.0          // kürzere „Fahrten" werden verworfen
-        private const val MOVING_SPEED_MS = 2.5f           // ab ~9 km/h gilt: fährt
-        private const val ASK_AFTER_EXIT_MS = 60_000L      // „ausgestiegen" + 1 min Stillstand → fragen
-        private const val ASK_PARKED_MS = 3 * 60_000L      // ohne Aussteige-Signal: 3 min Stillstand → fragen
-        // Endgültiges Ende ohne Antwort: in den Einstellungen wählbar (Standard 15 min Stillstand).
-        private const val MAX_ACCURACY_M = 35f             // ungenaue GPS-Punkte ignorieren
+        private const val MIN_TRIP_METERS = 500.0
+        private const val MOVING_SPEED_MS = 2.5f            // ab ~9 km/h gilt: fährt
+        private const val STILL_SPEED_MS = 1.2f             // darunter: steht
+        private const val ASK_AFTER_EXIT_MS = 60_000L       // ausgestiegen + 1 Min. Stillstand → fragen
+        private const val ASK_PARKED_MS = 3 * 60_000L       // 3 Min. Stillstand → fragen
+        private const val FRESH_FIX_MS = 90_000L            // nur frische GPS-Messungen zählen als Beweis für Stillstand
+        private const val NO_GPS_END_MS = 30 * 60_000L      // 30 Min. ganz ohne GPS (z. B. Tiefgarage) → wie Stillstand
+        private const val MAX_PAUSE_MS = 4 * 60 * 60_000L   // Pause höchstens 4 Std.
+        private const val PAUSE_RESUME_METERS = 300f        // in der Pause > 300 m bewegt → Fahrt geht weiter
+        private const val MAX_ACCURACY_DIST_M = 35f         // für die Strecke nur genaue Punkte
+        private const val MAX_ACCURACY_SPEED_M = 100f       // für „fährt/steht" reichen gröbere Punkte
+        private const val FIRST_MINUTES_MS = 10 * 60_000L   // in den ersten 10 Min.: „Ich fahre nicht" anbieten
 
         @Volatile
         var isRunning = false
             private set
-
-        /** Für die Anzeige in der App: bisher gefahrene Meter und Startzeit. */
         @Volatile
         var currentMeters = 0.0
             private set
-
         @Volatile
         var trackingSince = 0L
             private set
-
-        /** >0: seit wann gefragt wird „Fahrt beenden?" (Fahrzeug steht). */
         @Volatile
         var askingSince = 0L
+            private set
+        @Volatile
+        var pausedSince = 0L
+            private set
+        @Volatile
+        var stopCount = 0
             private set
 
         fun start(context: Context) {
@@ -79,10 +100,10 @@ class TrackingService : Service() {
         }
 
         fun signalVehicleExit(context: Context) { if (isRunning) send(context, ACTION_VEHICLE_EXIT) }
-
         fun stopNow(context: Context) { if (isRunning) send(context, ACTION_STOP) }
-
         fun continueNow(context: Context) { if (isRunning) send(context, ACTION_CONTINUE) }
+        fun pauseNow(context: Context) { if (isRunning) send(context, ACTION_PAUSE) }
+        fun discardNow(context: Context) { if (isRunning) send(context, ACTION_DISCARD) }
 
         private fun send(context: Context, action: String) {
             try { context.startService(Intent(context, TrackingService::class.java).setAction(action)) } catch (_: Exception) { }
@@ -103,17 +124,28 @@ class TrackingService : Service() {
         }
     }
 
+    /** Ein Halt unterwegs (Pause oder längerer Stopp, nach dem es weiterging). */
+    private class Stop(val loc: Location, val from: Long, var until: Long)
+
     private lateinit var fused: FusedLocationProviderClient
     private val handler = Handler(Looper.getMainLooper())
 
     private var startLocation: Location? = null
-    private var lastLocation: Location? = null
+    private var lastLocation: Location? = null      // letzter genauer Punkt (für die Strecke)
+    private var lastAnyFix: Location? = null        // letzter Punkt überhaupt
     private var distanceMeters = 0.0
     private var startedAt = 0L
     private var lastMovingAt = 0L
+    private var lastFixAt = 0L
+    private var lastStillFixAt = 0L
     private var exitSignalAt = 0L
     private var finishing = false
+    private var verifying = false
     private var updates = 0
+    private val stops = mutableListOf<Stop>()
+    private var pauseLocation: Location? = null
+    private var highAccuracy = false
+    private var haltStartedAt = 0L
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -123,7 +155,7 @@ class TrackingService : Service() {
 
     private val checker = object : Runnable {
         override fun run() {
-            checkForStop()
+            checkState()
             if (isRunning && !finishing) handler.postDelayed(this, 20_000L)
         }
     }
@@ -137,15 +169,24 @@ class TrackingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val now = System.currentTimeMillis()
         when (intent?.action) {
-            ACTION_START -> if (!isRunning) begin() else { promote(); exitSignalAt = 0L }
-            ACTION_VEHICLE_EXIT -> exitSignalAt = System.currentTimeMillis()
-            ACTION_STOP -> finish()
-            ACTION_DISCARD -> discard()
-            ACTION_CONTINUE -> if (isRunning) {
-                lastMovingAt = System.currentTimeMillis()
+            ACTION_START -> if (!isRunning) begin() else {
+                promote()
                 exitSignalAt = 0L
-                cancelAsk()
+                if (pausedSince > 0) resume()   // wieder eingestiegen
+            }
+            ACTION_VEHICLE_EXIT -> if (isRunning) exitSignalAt = now
+            ACTION_STOP -> finish(manual = true)
+            ACTION_DISCARD -> { TripStore.snoozeUntilExit(this); discard() }
+            ACTION_NOT_DRIVING -> { TripStore.snoozeUntilExit(this); discard() }
+            ACTION_PAUSE -> pause()
+            ACTION_CONTINUE -> if (isRunning) {
+                if (pausedSince > 0) resume() else {
+                    lastMovingAt = now
+                    exitSignalAt = 0L
+                    cancelAsk(recordStop = false)
+                }
             }
             else -> if (!isRunning) stopSelf()
         }
@@ -162,136 +203,242 @@ class TrackingService : Service() {
         false
     }
 
+    @SuppressLint("MissingPermission")
     private fun begin() {
-        if (!promote()) { stopSelf(); return }
-        isRunning = true
-        finishing = false
+        isRunning = true // vor promote(), damit die Mitteilung die richtigen Knöpfe zeigt
         startedAt = System.currentTimeMillis()
+        trackingSince = startedAt
+        if (!promote()) { isRunning = false; stopSelf(); return }
+        finishing = false
+        verifying = false
         lastMovingAt = startedAt
+        lastFixAt = 0L
+        lastStillFixAt = 0L
         exitSignalAt = 0L
         askingSince = 0L
+        pausedSince = 0L
         distanceMeters = 0.0
         currentMeters = 0.0
-        trackingSince = startedAt
         startLocation = null
         lastLocation = null
+        lastAnyFix = null
+        pauseLocation = null
+        stops.clear()
+        stopCount = 0
         updates = 0
-
         try {
-            // Die Erkennung meldet sich erst nach 1–2 Minuten Fahrt. Der letzte bekannte
-            // Standort liegt meist noch am echten Startpunkt – den nehmen wir als Start.
+            // Die Erkennung meldet sich erst nach 1–2 Min. Fahrt; der letzte bekannte Standort
+            // liegt meist noch am echten Startpunkt.
             fused.lastLocation.addOnSuccessListener { loc ->
                 if (loc != null && startLocation == null && System.currentTimeMillis() - loc.time < 15 * 60_000L) {
                     startLocation = loc
                 }
             }
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
-                .setMinUpdateDistanceMeters(10f)
-                .build()
-            fused.requestLocationUpdates(req, callback, Looper.getMainLooper())
-        } catch (_: SecurityException) {
-            shutdown()
-            return
-        }
+        } catch (_: SecurityException) { }
+        if (!requestUpdates(high = true)) { shutdown(); return }
         handler.postDelayed(checker, 20_000L)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestUpdates(high: Boolean): Boolean {
+        try { fused.removeLocationUpdates(callback) } catch (_: Exception) { }
+        highAccuracy = high
+        val req = if (high)
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L).setMinUpdateDistanceMeters(10f).build()
+        else
+            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 60_000L).setMinUpdateDistanceMeters(50f).build()
+        return try {
+            fused.requestLocationUpdates(req, callback, Looper.getMainLooper())
+            true
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     private fun onLocation(loc: Location) {
         if (finishing) return
-        if (loc.hasAccuracy() && loc.accuracy > MAX_ACCURACY_M) return
         val now = System.currentTimeMillis()
+
+        // In der Pause: nur prüfen, ob wir uns deutlich wegbewegt haben → weiterfahren.
+        if (pausedSince > 0) {
+            val p = pauseLocation
+            val movedAway = p != null && loc.distanceTo(p) > PAUSE_RESUME_METERS &&
+                (!loc.hasAccuracy() || loc.accuracy < 150f)
+            val fast = loc.hasSpeed() && loc.speed >= MOVING_SPEED_MS
+            if (movedAway || fast) resume()
+            return
+        }
+
+        if (!loc.hasAccuracy() || loc.accuracy <= MAX_ACCURACY_SPEED_M) {
+            lastFixAt = now
+            lastAnyFix = loc
+            if (loc.hasSpeed()) {
+                if (loc.speed >= MOVING_SPEED_MS) onMoving(now)
+                else if (loc.speed < STILL_SPEED_MS) lastStillFixAt = now
+            }
+        }
+
+        if (loc.hasAccuracy() && loc.accuracy > MAX_ACCURACY_DIST_M) return
         val prev = lastLocation
         if (prev == null) {
             val start = startLocation
-            if (start == null) {
-                startLocation = loc
-            } else {
+            if (start == null) startLocation = loc
+            else {
                 val d = start.distanceTo(loc)
-                if (d < 3_000f) distanceMeters += d
+                if (d < 10_000f) distanceMeters += d
             }
             lastLocation = loc
         } else {
             val d = prev.distanceTo(loc)
             if (d >= 15f) {
                 val dtSec = ((loc.time - prev.time) / 1000.0).coerceAtLeast(1.0)
-                if (d / dtSec >= MOVING_SPEED_MS) lastMovingAt = now
+                if (d / dtSec >= MOVING_SPEED_MS) onMoving(now) else if (d / dtSec < STILL_SPEED_MS) lastStillFixAt = now
                 distanceMeters += d
                 lastLocation = loc
+            } else if (!loc.hasSpeed()) {
+                lastStillFixAt = now // kaum bewegt
             }
-        }
-        if (loc.hasSpeed() && loc.speed >= MOVING_SPEED_MS) {
-            lastMovingAt = now
-            exitSignalAt = 0L // weitergefahren (z. B. nur an der Ampel gestanden)
         }
         currentMeters = distanceMeters
         if (++updates % 6 == 0) notifySafe(NOTIF_TRACKING, trackingNotification())
     }
 
+    private fun onMoving(now: Long) {
+        lastMovingAt = now
+        exitSignalAt = 0L
+        if (askingSince > 0) cancelAsk(recordStop = true) // nach einem Halt weitergefahren
+    }
+
     private fun autoEndMs() = TripStore.autoEndMinutes(this) * 60_000L
 
-    private fun checkForStop() {
-        if (finishing) return
+    private fun checkState() {
+        if (finishing || verifying) return
         val now = System.currentTimeMillis()
+
+        if (pausedSince > 0) {
+            if (now - pausedSince >= MAX_PAUSE_MS) finish(manual = false, endAtPause = true)
+            return
+        }
+
         val still = now - lastMovingAt
+        val freshStill = now - lastStillFixAt < FRESH_FIX_MS       // GPS sagt gerade: steht
+        val noGps = now - lastFixAt >= NO_GPS_END_MS || (lastFixAt == 0L && now - startedAt >= NO_GPS_END_MS)
+        val exited = exitSignalAt > 0 && now - exitSignalAt >= ASK_AFTER_EXIT_MS
+
+        // Stillstand nur, wenn das GPS ihn bestätigt (oder ausgestiegen bzw. sehr lange gar kein GPS).
+        val confirmedStill = freshStill || noGps || (exited && now - lastFixAt > FRESH_FIX_MS)
+
         if (askingSince == 0L) {
-            val stopped = (exitSignalAt > 0 && now - exitSignalAt >= ASK_AFTER_EXIT_MS && still >= ASK_AFTER_EXIT_MS) ||
-                still >= ASK_PARKED_MS
-            if (stopped) askToFinish()
-        } else if (lastMovingAt > askingSince) {
-            cancelAsk() // weitergefahren → dieselbe Fahrt läuft weiter
-        } else if (still >= autoEndMs()) {
-            finish()
+            val shouldAsk = confirmedStill && ((exited && still >= ASK_AFTER_EXIT_MS) || still >= ASK_PARKED_MS)
+            if (shouldAsk) askToFinish()
+        } else if (still >= autoEndMs() && confirmedStill) {
+            verifyThenFinish()
         }
     }
 
+    /** Vor dem automatischen Ende nochmal frisch messen: fährt das Auto doch? */
+    @SuppressLint("MissingPermission")
+    private fun verifyThenFinish() {
+        verifying = true
+        try {
+            fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, com.google.android.gms.tasks.CancellationTokenSource().token)
+                .addOnCompleteListener { task ->
+                    verifying = false
+                    val loc = if (task.isSuccessful) task.result else null
+                    val moving = loc != null && loc.hasSpeed() && loc.speed >= MOVING_SPEED_MS
+                    if (moving) onMoving(System.currentTimeMillis()) else finish(manual = false)
+                }
+        } catch (_: Exception) {
+            verifying = false
+            finish(manual = false)
+        }
+    }
+
+    // ── Halt / Pause ───────────────────────────────────────────────────────
+
+    private fun haltLocation(): Location? = lastAnyFix ?: lastLocation
+
     private fun askToFinish() {
         askingSince = System.currentTimeMillis()
-        val stop = PendingIntent.getService(
-            this, 4, Intent(this, TrackingService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val cont = PendingIntent.getService(
-            this, 3, Intent(this, TrackingService::class.java).setAction(ACTION_CONTINUE),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val open = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        haltStartedAt = lastMovingAt.coerceAtLeast(startedAt)
         val min = TripStore.autoEndMinutes(this)
         val n = NotificationCompat.Builder(this, CHANNEL_TRIPS)
             .setSmallIcon(R.drawable.ic_stat_car)
             .setContentTitle("Angehalten – Fahrt beenden?")
-            .setContentText("Sonst endet sie nach $min Min. Stillstand von selbst.")
+            .setContentText("Längerer Halt? Dann „Pause\". Sonst Ende nach $min Min. Stillstand.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(
-                "${kmText(distanceMeters / 1000.0)} bisher. Fährst du weiter, läuft die Fahrt einfach weiter. Ohne Antwort endet sie nach $min Min. Stillstand."))
-            .setContentIntent(open)
-            .addAction(0, "Fahrt beenden", stop)
-            .addAction(0, "Weiterfahren", cont)
+                "${kmText(distanceMeters / 1000.0)} bisher. Längerer Halt (Baumarkt, Mittag)? Tippe auf „Pause\" – dann endet nichts. " +
+                    "Fährst du einfach weiter, läuft die Fahrt weiter. Ohne Antwort endet sie nach $min Min. Stillstand."))
+            .setContentIntent(openAppIntent())
+            .addAction(0, "Fahrt beenden", serviceIntent(ACTION_STOP, 4))
+            .addAction(0, "Pause", serviceIntent(ACTION_PAUSE, 5))
+            .addAction(0, "Weiter", serviceIntent(ACTION_CONTINUE, 3))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .build()
         notifySafe(NOTIF_ASK, n)
+        notifySafe(NOTIF_TRACKING, trackingNotification())
     }
 
-    private fun cancelAsk() {
+    private fun cancelAsk(recordStop: Boolean) {
+        val since = askingSince
         askingSince = 0L
         NotificationManagerCompat.from(this).cancel(NOTIF_ASK)
+        if (recordStop && since > 0) {
+            haltLocation()?.let { stops += Stop(it, haltStartedAt, System.currentTimeMillis()) }
+            stopCount = stops.size
+        }
+        notifySafe(NOTIF_TRACKING, trackingNotification())
     }
 
-    private fun finish() {
+    private fun pause() {
+        if (!isRunning || pausedSince > 0) return
+        val now = System.currentTimeMillis()
+        val haltStart = if (askingSince > 0) haltStartedAt else now
+        askingSince = 0L
+        NotificationManagerCompat.from(this).cancel(NOTIF_ASK)
+        pausedSince = haltStart
+        pauseLocation = haltLocation()
+        requestUpdates(high = false) // GPS weitgehend aus
+        notifySafe(NOTIF_TRACKING, trackingNotification())
+    }
+
+    private fun resume() {
+        if (pausedSince == 0L) return
+        val now = System.currentTimeMillis()
+        pauseLocation?.let { stops += Stop(it, pausedSince, now) }
+        stopCount = stops.size
+        // Die Strecke ab dem Pausenort weiterzählen (deckt die Erkennungs-Verzögerung ab).
+        lastLocation = pauseLocation ?: lastLocation
+        pausedSince = 0L
+        pauseLocation = null
+        lastMovingAt = now
+        exitSignalAt = 0L
+        requestUpdates(high = true)
+        notifySafe(NOTIF_TRACKING, trackingNotification())
+    }
+
+    // ── Ende ───────────────────────────────────────────────────────────────
+
+    private fun finish(manual: Boolean, endAtPause: Boolean = false) {
         if (finishing) return
         if (!isRunning) { stopSelf(); return }
         finishing = true
         handler.removeCallbacks(checker)
         try { fused.removeLocationUpdates(callback) } catch (_: Exception) { }
+        NotificationManagerCompat.from(this).cancel(NOTIF_ASK)
 
         val start = startLocation
-        val end = lastLocation
+        val end = (if (pausedSince > 0) pauseLocation else null) ?: lastLocation ?: lastAnyFix
         val meters = distanceMeters
         val startTime = startedAt
-        val endTime = if (lastMovingAt > startedAt) lastMovingAt else System.currentTimeMillis()
+        val endTime = when {
+            pausedSince > 0 -> pausedSince
+            manual && askingSince == 0L -> System.currentTimeMillis()
+            lastMovingAt > startedAt -> lastMovingAt
+            else -> System.currentTimeMillis()
+        }
+        val haltList = stops.toList()
 
         if (start == null || end == null || meters < MIN_TRIP_METERS) { shutdown(); return }
 
@@ -300,22 +447,25 @@ class TrackingService : Service() {
             val to = describe(end)
             val id = UUID.randomUUID().toString()
             val km = (meters / 100.0).roundToInt() / 10.0
+            val stopsJson = JSONArray()
+            for (s in haltList) {
+                if (s.loc.distanceTo(end) < 150f) continue // Halt am Ziel ist kein Zwischenstopp
+                stopsJson.put(JSONObject().put("address", describe(s.loc)).put("from", s.from).put("until", s.until)
+                    .put("lat", s.loc.latitude).put("lng", s.loc.longitude))
+            }
             val trip = JSONObject()
-                .put("id", id)
-                .put("start", startTime)
-                .put("end", endTime)
-                .put("km", km)
-                .put("fromAddress", from)
-                .put("toAddress", to)
+                .put("id", id).put("start", startTime).put("end", endTime).put("km", km)
+                .put("fromAddress", from).put("toAddress", to)
                 .put("fromLat", start.latitude).put("fromLng", start.longitude)
                 .put("toLat", end.latitude).put("toLng", end.longitude)
+                .put("stops", stopsJson)
             TripStore.addPending(this, trip)
-            postTripNotification(id, km, from, to)
+            postTripNotification(id, km, from, to, stopsJson.length())
             handler.post { shutdown() }
         }.start()
     }
 
-    /** Privatfahrt: Aufzeichnung abbrechen, nichts speichern. */
+    /** Privat / Ich fahre nicht: abbrechen, nichts speichern. */
     private fun discard() {
         if (!isRunning) { stopSelf(); return }
         finishing = true
@@ -325,20 +475,23 @@ class TrackingService : Service() {
     }
 
     private fun shutdown() {
-        cancelAsk()
+        askingSince = 0L
+        pausedSince = 0L
+        NotificationManagerCompat.from(this).cancel(NOTIF_ASK)
         isRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        // Erkennung neu anmelden: sitzt man noch im Auto, meldet Android das sofort wieder.
+        if (TripStore.isEnabled(this)) handler.postDelayed({ Detection.restart(applicationContext) }, 3_000L)
         stopSelf()
     }
 
     override fun onDestroy() {
         isRunning = false
-        handler.removeCallbacksAndMessages(null)
         try { fused.removeLocationUpdates(callback) } catch (_: Exception) { }
         super.onDestroy()
     }
 
-    // ── Adressen ────────────────────────────────────────────────────────────
+    // ── Adressen ───────────────────────────────────────────────────────────
 
     @Suppress("DEPRECATION")
     private fun describe(loc: Location): String {
@@ -357,42 +510,53 @@ class TrackingService : Service() {
         return String.format(Locale.GERMANY, "%.5f, %.5f", loc.latitude, loc.longitude)
     }
 
-    // ── Mitteilungen ────────────────────────────────────────────────────────
+    // ── Mitteilungen ───────────────────────────────────────────────────────
 
     private fun kmText(km: Double) = String.format(Locale.GERMANY, "%.1f km", km)
+    private fun hhmm(t: Long) = SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(t))
+
+    private fun serviceIntent(action: String, code: Int): PendingIntent = PendingIntent.getService(
+        this, code, Intent(this, TrackingService::class.java).setAction(action),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
+        this, 0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
 
     private fun trackingNotification(): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stop = PendingIntent.getService(
-            this, 1,
-            Intent(this, TrackingService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val discard = PendingIntent.getService(
-            this, 2,
-            Intent(this, TrackingService::class.java).setAction(ACTION_DISCARD),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_TRACKING)
+        val now = System.currentTimeMillis()
+        val b = NotificationCompat.Builder(this, CHANNEL_TRACKING)
             .setSmallIcon(R.drawable.ic_stat_car)
-            .setContentTitle("Fahrt erkannt – wird aufgezeichnet")
-            .setContentText("${kmText(distanceMeters / 1000.0)} bisher · am Ziel fragen wir: beruflich oder privat?")
             .setOngoing(true)
             .setOnlyAlertOnce(true) // nur beim Erkennen Ton/Einblendung, Updates still
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
-            .setContentIntent(open)
-            .addAction(0, "Privat – nicht aufzeichnen", discard)
-            .addAction(0, "Fahrt beenden", stop)
+            .setContentIntent(openAppIntent())
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
+        val km = kmText(distanceMeters / 1000.0)
+        when {
+            pausedSince > 0 -> b.setContentTitle("Pause seit ${hhmm(pausedSince)}")
+                .setContentText("$km bisher · beim Losfahren geht die Fahrt automatisch weiter")
+                .addAction(0, "Weiter", serviceIntent(ACTION_CONTINUE, 3))
+                .addAction(0, "Fahrt beenden", serviceIntent(ACTION_STOP, 1))
+            now - startedAt < FIRST_MINUTES_MS -> b.setContentTitle("Fahrt erkannt – wird aufgezeichnet")
+                .setContentText("$km bisher · Bus, Bahn oder Beifahrer? „Ich fahre nicht\" tippen")
+                .addAction(0, "Ich fahre nicht", serviceIntent(ACTION_NOT_DRIVING, 6))
+                .addAction(0, "Privat", serviceIntent(ACTION_DISCARD, 2))
+                .addAction(0, "Pause", serviceIntent(ACTION_PAUSE, 5))
+            else -> b.setContentTitle("Fahrt läuft · $km")
+                .setContentText(if (stopCount > 0) "$stopCount Zwischenstopp(s) gemerkt" else "seit ${hhmm(startedAt)}")
+                .addAction(0, "Pause", serviceIntent(ACTION_PAUSE, 5))
+                .addAction(0, "Fahrt beenden", serviceIntent(ACTION_STOP, 1))
+                .addAction(0, "Privat", serviceIntent(ACTION_DISCARD, 2))
+        }
+        return b.build()
     }
 
-    private fun postTripNotification(id: String, km: Double, from: String, to: String) {
+    private fun postTripNotification(id: String, km: Double, from: String, to: String, stopsN: Int) {
         val nid = notificationIdFor(id)
         val business = PendingIntent.getActivity(
             this, nid,
@@ -408,11 +572,12 @@ class TrackingService : Service() {
                 .putExtra(MainActivity.EXTRA_TRIP_ID, id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val via = if (stopsN > 0) "\n($stopsN Zwischenstopp${if (stopsN > 1) "s" else ""})" else ""
         val n = NotificationCompat.Builder(this, CHANNEL_TRIPS)
             .setSmallIcon(R.drawable.ic_stat_car)
             .setContentTitle("Fahrt beendet · ${kmText(km)}")
             .setContentText("Beruflich oder privat?")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$from\n→ $to\n\nBeruflich oder privat?"))
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$from\n→ $to$via\n\nBeruflich oder privat?"))
             .setContentIntent(business)
             .addAction(0, "Privat", privateIntent)
             .addAction(0, "Beruflich", business)
