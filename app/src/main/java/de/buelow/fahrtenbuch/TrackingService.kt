@@ -42,14 +42,17 @@ class TrackingService : Service() {
         const val ACTION_VEHICLE_EXIT = "de.buelow.fahrtenbuch.VEHICLE_EXIT"
         const val ACTION_STOP = "de.buelow.fahrtenbuch.STOP"
         const val ACTION_DISCARD = "de.buelow.fahrtenbuch.DISCARD"
+        const val ACTION_CONTINUE = "de.buelow.fahrtenbuch.CONTINUE"
         const val CHANNEL_TRACKING = "fahrt_erkannt"
         const val CHANNEL_TRIPS = "trips"
         private const val NOTIF_TRACKING = 1001
+        private const val NOTIF_ASK = 1002
 
         private const val MIN_TRIP_METERS = 500.0          // kürzere „Fahrten" werden verworfen
         private const val MOVING_SPEED_MS = 2.5f           // ab ~9 km/h gilt: fährt
-        private const val STOP_AFTER_EXIT_MS = 60_000L     // nach „ausgestiegen" + 1 min Stillstand → Ende
-        private const val STOP_PARKED_MS = 7 * 60_000L     // ohne Aussteige-Signal: 7 min Stillstand → Ende
+        private const val ASK_AFTER_EXIT_MS = 60_000L      // „ausgestiegen" + 1 min Stillstand → fragen
+        private const val ASK_PARKED_MS = 3 * 60_000L      // ohne Aussteige-Signal: 3 min Stillstand → fragen
+        // Endgültiges Ende ohne Antwort: in den Einstellungen wählbar (Standard 15 min Stillstand).
         private const val MAX_ACCURACY_M = 35f             // ungenaue GPS-Punkte ignorieren
 
         @Volatile
@@ -65,6 +68,11 @@ class TrackingService : Service() {
         var trackingSince = 0L
             private set
 
+        /** >0: seit wann gefragt wird „Fahrt beenden?" (Fahrzeug steht). */
+        @Volatile
+        var askingSince = 0L
+            private set
+
         fun start(context: Context) {
             val i = Intent(context, TrackingService::class.java).setAction(ACTION_START)
             try { ContextCompat.startForegroundService(context, i) } catch (_: Exception) { }
@@ -73,6 +81,8 @@ class TrackingService : Service() {
         fun signalVehicleExit(context: Context) { if (isRunning) send(context, ACTION_VEHICLE_EXIT) }
 
         fun stopNow(context: Context) { if (isRunning) send(context, ACTION_STOP) }
+
+        fun continueNow(context: Context) { if (isRunning) send(context, ACTION_CONTINUE) }
 
         private fun send(context: Context, action: String) {
             try { context.startService(Intent(context, TrackingService::class.java).setAction(action)) } catch (_: Exception) { }
@@ -128,10 +138,15 @@ class TrackingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> if (!isRunning) begin() else promote()
+            ACTION_START -> if (!isRunning) begin() else { promote(); exitSignalAt = 0L }
             ACTION_VEHICLE_EXIT -> exitSignalAt = System.currentTimeMillis()
             ACTION_STOP -> finish()
             ACTION_DISCARD -> discard()
+            ACTION_CONTINUE -> if (isRunning) {
+                lastMovingAt = System.currentTimeMillis()
+                exitSignalAt = 0L
+                cancelAsk()
+            }
             else -> if (!isRunning) stopSelf()
         }
         return START_NOT_STICKY
@@ -154,6 +169,7 @@ class TrackingService : Service() {
         startedAt = System.currentTimeMillis()
         lastMovingAt = startedAt
         exitSignalAt = 0L
+        askingSince = 0L
         distanceMeters = 0.0
         currentMeters = 0.0
         trackingSince = startedAt
@@ -211,15 +227,57 @@ class TrackingService : Service() {
         if (++updates % 6 == 0) notifySafe(NOTIF_TRACKING, trackingNotification())
     }
 
+    private fun autoEndMs() = TripStore.autoEndMinutes(this) * 60_000L
+
     private fun checkForStop() {
         if (finishing) return
         val now = System.currentTimeMillis()
         val still = now - lastMovingAt
-        if (exitSignalAt > 0 && now - exitSignalAt >= STOP_AFTER_EXIT_MS && still >= STOP_AFTER_EXIT_MS) {
-            finish()
-        } else if (still >= STOP_PARKED_MS) {
+        if (askingSince == 0L) {
+            val stopped = (exitSignalAt > 0 && now - exitSignalAt >= ASK_AFTER_EXIT_MS && still >= ASK_AFTER_EXIT_MS) ||
+                still >= ASK_PARKED_MS
+            if (stopped) askToFinish()
+        } else if (lastMovingAt > askingSince) {
+            cancelAsk() // weitergefahren → dieselbe Fahrt läuft weiter
+        } else if (still >= autoEndMs()) {
             finish()
         }
+    }
+
+    private fun askToFinish() {
+        askingSince = System.currentTimeMillis()
+        val stop = PendingIntent.getService(
+            this, 4, Intent(this, TrackingService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val cont = PendingIntent.getService(
+            this, 3, Intent(this, TrackingService::class.java).setAction(ACTION_CONTINUE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val min = TripStore.autoEndMinutes(this)
+        val n = NotificationCompat.Builder(this, CHANNEL_TRIPS)
+            .setSmallIcon(R.drawable.ic_stat_car)
+            .setContentTitle("Angehalten – Fahrt beenden?")
+            .setContentText("Sonst endet sie nach $min Min. Stillstand von selbst.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(
+                "${kmText(distanceMeters / 1000.0)} bisher. Fährst du weiter, läuft die Fahrt einfach weiter. Ohne Antwort endet sie nach $min Min. Stillstand."))
+            .setContentIntent(open)
+            .addAction(0, "Fahrt beenden", stop)
+            .addAction(0, "Weiterfahren", cont)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .build()
+        notifySafe(NOTIF_ASK, n)
+    }
+
+    private fun cancelAsk() {
+        askingSince = 0L
+        NotificationManagerCompat.from(this).cancel(NOTIF_ASK)
     }
 
     private fun finish() {
@@ -267,6 +325,7 @@ class TrackingService : Service() {
     }
 
     private fun shutdown() {
+        cancelAsk()
         isRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()

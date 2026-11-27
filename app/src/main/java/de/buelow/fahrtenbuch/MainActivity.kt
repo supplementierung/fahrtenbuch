@@ -27,6 +27,7 @@ class MainActivity : Activity() {
 
     companion object {
         const val EXTRA_TRIP_ID = "tripId"
+        private const val REQ_IMPORT = 77
     }
 
     private lateinit var web: WebView
@@ -107,6 +108,17 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_IMPORT || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val text = try {
+            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+        } catch (_: Exception) { "" }
+        web.evaluateJavascript("window.onImport && window.onImport(${JSONObject.quote(text)})", null)
+    }
+
     // ── Berechtigungen / Einrichtung ───────────────────────────────────────
 
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -176,6 +188,8 @@ class MainActivity : Activity() {
         o.put("tracking", TrackingService.isRunning)
         o.put("meters", TrackingService.currentMeters)
         o.put("since", TrackingService.trackingSince)
+        o.put("asking", TrackingService.askingSince)
+        o.put("autoEndMin", TripStore.autoEndMinutes(this))
         val p = JSONObject()
         p.put("location", has(Manifest.permission.ACCESS_FINE_LOCATION))
         p.put("background", Build.VERSION.SDK_INT < 29 || has(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
@@ -235,6 +249,31 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun stopTrip() {
             runOnUiThread { TrackingService.stopNow(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun continueTrip() {
+            runOnUiThread { TrackingService.continueNow(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun setAutoEnd(min: Int) = TripStore.setAutoEndMinutes(this@MainActivity, min)
+
+        @JavascriptInterface
+        fun mergePending(idsJson: String): String {
+            val arr = org.json.JSONArray(idsJson)
+            val ids = (0 until arr.length()).map { arr.getString(it) }.toSet()
+            val id = TripStore.mergePending(this@MainActivity, ids) ?: return ""
+            ids.forEach { NotificationManagerCompat.from(this@MainActivity).cancel(TrackingService.notificationIdFor(it)) }
+            return id
+        }
+
+        @JavascriptInterface
+        fun importBackup() {
+            runOnUiThread {
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                try { startActivityForResult(i, REQ_IMPORT) } catch (_: Exception) { }
+            }
         }
 
         @JavascriptInterface
