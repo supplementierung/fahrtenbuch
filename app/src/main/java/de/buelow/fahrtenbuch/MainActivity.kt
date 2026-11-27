@@ -119,6 +119,15 @@ class MainActivity : Activity() {
         web.evaluateJavascript("window.onImport && window.onImport(${JSONObject.quote(text)})", null)
     }
 
+    @Suppress("DEPRECATION")
+    private fun geocode(address: String): DoubleArray? {
+        if (address.isBlank() || !android.location.Geocoder.isPresent()) return null
+        return try {
+            val a = android.location.Geocoder(this, java.util.Locale.GERMANY).getFromLocationName(address, 1)?.firstOrNull()
+            if (a != null) doubleArrayOf(a.latitude, a.longitude) else null
+        } catch (_: Exception) { null }
+    }
+
     // ── Berechtigungen / Einrichtung ───────────────────────────────────────
 
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -266,6 +275,42 @@ class MainActivity : Activity() {
             val id = TripStore.mergePending(this@MainActivity, ids) ?: return ""
             ids.forEach { NotificationManagerCompat.from(this@MainActivity).cancel(TrackingService.notificationIdFor(it)) }
             return id
+        }
+
+        /**
+         * Direkte Strecke vom Ziel einer Fahrt nach Hause berechnen (asynchron).
+         * Ergebnis kommt über window.onRoute(reqId, json) zurück.
+         */
+        @JavascriptInterface
+        fun routeHome(reqId: String, fromAddress: String, fromLat: Double, fromLng: Double, homeAddress: String) {
+            Thread {
+                val out = JSONObject()
+                try {
+                    val from = if (!fromLat.isNaN() && fromLat != 0.0) doubleArrayOf(fromLat, fromLng)
+                               else geocode(fromAddress) ?: throw Exception("Zieladresse der Fahrt nicht gefunden")
+                    val home = geocode(homeAddress) ?: throw Exception("Wohnadresse nicht gefunden")
+                    val url = java.net.URL(
+                        "https://router.project-osrm.org/route/v1/driving/" +
+                            "${from[1]},${from[0]};${home[1]},${home[0]}?overview=false"
+                    )
+                    val con = url.openConnection() as java.net.HttpURLConnection
+                    con.connectTimeout = 10_000
+                    con.readTimeout = 15_000
+                    con.setRequestProperty("User-Agent", "Fahrtenbuch-App/1.0 (privat)")
+                    val body = con.inputStream.bufferedReader().use { it.readText() }
+                    val route = JSONObject(body).getJSONArray("routes").getJSONObject(0)
+                    out.put("ok", true)
+                        .put("km", route.getDouble("distance") / 1000.0)
+                        .put("minutes", route.getDouble("duration") / 60.0)
+                } catch (e: Exception) {
+                    out.put("ok", false).put("error", e.message ?: "Keine Verbindung")
+                }
+                runOnUiThread {
+                    web.evaluateJavascript(
+                        "window.onRoute && window.onRoute(${JSONObject.quote(reqId)}, ${JSONObject.quote(out.toString())})", null
+                    )
+                }
+            }.start()
         }
 
         @JavascriptInterface

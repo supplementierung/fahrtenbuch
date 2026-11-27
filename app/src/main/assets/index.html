@@ -129,6 +129,9 @@ body.selon .toast{bottom:92px}
 .opts{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
 .opts button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}
 .opts .sel{background:var(--ink);color:#fff;border-color:var(--ink)}
+.chk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:15px;font-weight:500;color:var(--ink)}
+.chk input{width:22px;height:22px;margin:0;flex:none;accent-color:#15171A}
+.sechead{gap:8px;align-items:center}.sechead h2{white-space:nowrap}.sechead span{white-space:nowrap}.sechead .link{padding:10px 2px}
 </style>
 </head>
 <body>
@@ -147,7 +150,7 @@ body.selon .toast{bottom:92px}
     <button class="round" id="next" data-act="next" aria-label="Nächster Monat">›</button>
   </div>
   <section class="stats" id="stats"></section>
-  <div class="sechead"><h2>Berufliche Fahrten</h2><span><button class="mini" data-act="sel-trips" id="mergeTripsBtn">Zusammenlegen</button> <button class="link" data-act="add">+ Nachtragen</button></span></div>
+  <div class="sechead"><h2>Berufliche Fahrten</h2><span><button class="mini" data-act="sel-trips" id="mergeTripsBtn">Zusammenlegen</button> &nbsp;<button class="link" data-act="add">+ Nachtragen</button></span></div>
   <section id="list"></section>
 </main>
 <div id="sheet" class="sheet" hidden><div class="scrim" data-act="close"></div><form class="panel" id="form" novalidate></form></div>
@@ -375,11 +378,39 @@ function tripSheet(t, mode){
       ${t.gpsKm != null ? `<p class="hint">Per GPS gemessen: ${nf1.format(t.gpsKm)} km</p>` : ''}
     </details>
     <label>Notiz (optional)<textarea name="note" rows="2" placeholder="z. B. Umweg wegen Baustelle">${esc(t.note)}</textarea></label>
+    ${mode !== 'edit' ? `<label class="chk"><input type="checkbox" name="addHome" ${S.profile?.home ? '' : 'disabled'}>Heimweg danach hinzufügen (direkte Strecke nach Hause)</label>${S.profile?.home ? '' : '<p class="hint">Dafür zuerst die Wohnadresse unter Einstellungen eintragen.</p>'}` : ''}
+    ${mode === 'edit' && !isHomeTrip(t) ? '<div class="stack"><button type="button" class="btn" data-act="home">+ Heimweg von hier hinzufügen</button></div>' : ''}
     ${mode === 'edit' ? '<p class="hint">Änderungen werden mit Datum und altem Wert protokolliert.</p>' : ''}
     <p class="err" id="err"></p>
     <div class="actions">${mode === 'edit' ? '<button type="button" class="btn danger" data-act="del">Löschen</button>' : ''}<button class="btn primary">Speichern</button></div>`,
     fd => saveTrip(fd, t, mode), mode === 'live' ? 'input[name=purpose]' : null);
 }
+
+const normAddr = a => String(a||'').toLowerCase().replace(/[^a-z0-9äöüß]/g,'');
+const isHomeTrip = t => !!S.profile?.home && normAddr(t.to) === normAddr(S.profile.home);
+const routeReq = {};
+function addHome(t){
+  const home = S.profile?.home;
+  if (!home){ toast('Bitte zuerst die Wohnadresse unter Einstellungen eintragen.'); return; }
+  if (!A){ toast('Nur in der Android-App möglich.'); return; }
+  if (trips.some(x => !x.deleted && x.homeFor === t.id)){ toast('Heimweg ist schon eingetragen.'); return; }
+  const id = newId(); routeReq[id] = t;
+  toast('Berechne Heimweg …');
+  A.routeHome(id, String(t.to||''), Number(t.toLat) || 0, Number(t.toLng) || 0, home);
+}
+window.onRoute = (id, json) => {
+  const t = routeReq[id]; delete routeReq[id]; if (!t) return;
+  let r; try { r = JSON.parse(json); } catch (e) { r = {ok:false}; }
+  if (!r.ok){ toast('Heimweg nicht berechnet: ' + (r.error || 'keine Verbindung')); return; }
+  const at = Date.now(), start = t.end || t.start, km = Math.round(r.km * 10) / 10;
+  const h = {id:newId(), start, end: start + Math.round((r.minutes || 0) * 60000), from:t.to, to:S.profile.home, km,
+    odoStart:null, odoEnd:null, purpose:'Rückfahrt zur Wohnung', partner:t.partner || '',
+    note:'Direkte Strecke vom letzten Einsatzort berechnet', source:'Heimweg berechnet', homeFor:t.id,
+    fromLat:t.toLat ?? null, fromLng:t.toLng ?? null, toLat:null, toLng:null,
+    deleted:false, createdAt:at, updatedAt:at, history:[{at, aktion:'erstellt', info:'Heimweg berechnet'}]};
+  trips.push(h); persist(); render();
+  toast(`Heimweg hinzugefügt: ${nf1.format(km)} km`);
+};
 
 const FIELDS = ['start','end','from','to','km','odoStart','odoEnd','purpose','partner','note'];
 
@@ -406,9 +437,11 @@ function saveTrip(fd, old, mode){
       persist(); toast('Änderung gespeichert');
     }
   } else {
-    trips.push({id:newId(), ...o, gpsKm: old.gpsKm ?? null,
+    const created = {id:newId(), ...o, gpsKm: old.gpsKm ?? null,
       fromLat:old.fromLat ?? null, fromLng:old.fromLng ?? null, toLat:old.toLat ?? null, toLng:old.toLng ?? null, source: mode === 'live' ? 'GPS' : 'nachgetragen',
-      deleted:false, createdAt:at, updatedAt:at, history:[{at, aktion:'erstellt'}]});
+      deleted:false, createdAt:at, updatedAt:at, history:[{at, aktion:'erstellt'}]};
+    trips.push(created);
+    if (fd.get('addHome')) setTimeout(() => addHome(created), 300);
     S.lastPlace = o.to;
     if (o.odoEnd != null && (S.lastOdo == null || o.odoEnd > S.lastOdo)) S.lastOdo = o.odoEnd;
     persist();
@@ -447,6 +480,7 @@ function settingsSheet(){
     <div class="opts">${[10,15,20,30].map(m => `<button type="button" class="${(N.autoEndMin||15) === m ? 'sel' : ''}" data-act="autoend" data-min="${m}">${m} Min.</button>`).join('')}</div>
     <p class="hint">Beim Anhalten wirst du zuerst gefragt. Ohne Antwort endet die Fahrt erst nach dieser Zeit.</p>
     <p class="hint">Samsung/Xiaomi: In den Android-Einstellungen der App unter „Akku“ auf „Nicht eingeschränkt“ stellen.</p>` : ''}
+    <label>Wohnadresse (für „Heimweg hinzufügen“)<input name="home" value="${esc(p.home)}" placeholder="Straße Nr., PLZ Ort" autocomplete="street-address"></label>
     <label>Dein Name (für den Export)<input name="name" value="${esc(p.name)}" autocomplete="name"></label>
     <label>Kennzeichen<input name="plate" value="${esc(p.plate)}" placeholder="B-XY 1234" autocomplete="off"></label>
     <label>Kilometersatz in €<input name="rate" inputmode="decimal" value="${nf2.format(rate())}"></label>
@@ -454,7 +488,7 @@ function settingsSheet(){
     <div class="actions"><button class="btn primary">Speichern</button></div>
     <p class="hint">Deine Fahrten liegen auf diesem Handy. Mach ab und zu unter Export eine Datensicherung.</p>`,
     fd => { const r = num(fd.get('rate'));
-      S.profile = {name:String(fd.get('name')||'').trim(), plate:String(fd.get('plate')||'').trim().toUpperCase(), rate: r > 0 ? r : 0.30};
+      S.profile = {home:String(fd.get('home')||'').trim(), name:String(fd.get('name')||'').trim(), plate:String(fd.get('plate')||'').trim().toUpperCase(), rate: r > 0 ? r : 0.30};
       S.lastOdo = num(fd.get('odo'));
       persist(); closeSheet(); render(); toast('Gespeichert'); });
 }
@@ -548,6 +582,7 @@ document.addEventListener('click', e => {
   else if (act === 'p-biz'){ openPending(b.dataset.id); }
   else if (act === 'add'){ const end = Date.now(); tripSheet({start:end - 30*60000, end, from:S.lastPlace, to:'', purpose:'', partner:'', note:''}, 'new'); }
   else if (act === 'del') deleteTrip(b);
+  else if (act === 'home'){ const t = trips.find(x => x.id === editing?.id); closeSheet(); if (t) addHome(t); }
   else if (act === 'prev'){ month = new Date(month.getFullYear(), month.getMonth() - 1, 1); renderMonth(); }
   else if (act === 'next'){ month = new Date(month.getFullYear(), month.getMonth() + 1, 1); renderMonth(); }
   else if (act === 'settings') settingsSheet();
