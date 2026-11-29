@@ -155,6 +155,8 @@ class MainActivity : Activity() {
             ask("loc", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)) return
         if (Build.VERSION.SDK_INT >= 29 && !has(Manifest.permission.ACTIVITY_RECOGNITION) &&
             ask("act", arrayOf(Manifest.permission.ACTIVITY_RECOGNITION), 2)) return
+        if (Build.VERSION.SDK_INT >= 31 && !has(Manifest.permission.BLUETOOTH_CONNECT) &&
+            ask("bt", arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 5)) return
         if (Build.VERSION.SDK_INT >= 33 && !has(Manifest.permission.POST_NOTIFICATIONS) &&
             ask("notif", arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)) return
         if (Build.VERSION.SDK_INT >= 29 && has(Manifest.permission.ACCESS_FINE_LOCATION) &&
@@ -198,6 +200,11 @@ class MainActivity : Activity() {
         o.put("meters", TrackingService.currentMeters)
         o.put("since", TrackingService.trackingSince)
         o.put("asking", TrackingService.askingSince)
+        o.put("confirmed", TrackingService.confirmed)
+        o.put("mode", TripStore.triggerMode(this))
+        o.put("carName", TripStore.carName(this))
+        o.put("carAddress", TripStore.carAddress(this))
+        o.put("carConnected", TripStore.isCarConnected(this))
         o.put("paused", TrackingService.pausedSince)
         o.put("stops", TrackingService.stopCount)
         o.put("version", try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" })
@@ -208,6 +215,7 @@ class MainActivity : Activity() {
         p.put("activity", Build.VERSION.SDK_INT < 29 || has(Manifest.permission.ACTIVITY_RECOGNITION))
         p.put("notifications", Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS))
         p.put("battery", batteryIgnored())
+        p.put("bluetooth", Build.VERSION.SDK_INT < 31 || has(Manifest.permission.BLUETOOTH_CONNECT))
         o.put("perms", p)
         return o.toString()
     }
@@ -262,6 +270,39 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun stopTrip() {
             runOnUiThread { TrackingService.stopNow(this@MainActivity) }
+        }
+
+        /** Zuletzt verbundene + gekoppelte Bluetooth-Geräte, zum Auswählen des Auto-Geräts. */
+        @SuppressLint("MissingPermission")
+        @JavascriptInterface
+        fun btDevices(): String {
+            val out = org.json.JSONArray()
+            val seen = mutableSetOf<String>()
+            val recent = TripStore.recentDevices(this@MainActivity)
+            for (i in 0 until recent.length()) {
+                val o = recent.getJSONObject(i)
+                if (seen.add(o.optString("address"))) out.put(o.put("recent", true))
+            }
+            if (Build.VERSION.SDK_INT < 31 || has(Manifest.permission.BLUETOOTH_CONNECT)) {
+                try {
+                    val bm = getSystemService(Context.BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager
+                    bm.adapter?.bondedDevices?.forEach { d ->
+                        if (seen.add(d.address)) out.put(JSONObject().put("address", d.address).put("name", d.name ?: d.address).put("recent", false))
+                    }
+                } catch (_: Exception) { }
+            }
+            return out.toString()
+        }
+
+        @JavascriptInterface
+        fun setCarDevice(address: String, name: String) = TripStore.setCarDevice(this@MainActivity, address, name)
+
+        @JavascriptInterface
+        fun setTriggerMode(mode: String) = TripStore.setTriggerMode(this@MainActivity, mode)
+
+        @JavascriptInterface
+        fun confirmTrip() {
+            runOnUiThread { TrackingService.confirmNow(this@MainActivity) }
         }
 
         @JavascriptInterface

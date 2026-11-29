@@ -59,6 +59,8 @@ class TrackingService : Service() {
         const val ACTION_PAUSE = "de.buelow.fahrtenbuch.PAUSE"
         const val CHANNEL_TRACKING = "fahrt_erkannt"
         const val CHANNEL_TRIPS = "trips"
+        const val CHANNEL_CHECK = "fahrt_pruefen"
+        const val ACTION_CONFIRM = "de.buelow.fahrtenbuch.CONFIRM"
         private const val NOTIF_TRACKING = 1001
         private const val NOTIF_ASK = 1002
 
@@ -94,6 +96,13 @@ class TrackingService : Service() {
         var stopCount = 0
             private set
 
+        /** false = Bewegung erkannt, aber das Auto-Gerät (OOONO) hat sich noch nicht verbunden. */
+        @Volatile
+        var confirmed = true
+            private set
+
+        fun confirmNow(context: Context) { if (isRunning) send(context, ACTION_CONFIRM) }
+
         fun start(context: Context) {
             val i = Intent(context, TrackingService::class.java).setAction(ACTION_START)
             try { ContextCompat.startForegroundService(context, i) } catch (_: Exception) { }
@@ -121,6 +130,10 @@ class TrackingService : Service() {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_TRIPS, "Fahrt einordnen", NotificationManager.IMPORTANCE_HIGH)
             )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_CHECK, "Fahrt wird geprüft (still)", NotificationManager.IMPORTANCE_MIN)
+                    .apply { setShowBadge(false); description = "Bewegung erkannt, wartet auf das Auto-Gerät" }
+            )
         }
     }
 
@@ -146,6 +159,7 @@ class TrackingService : Service() {
     private var pauseLocation: Location? = null
     private var highAccuracy = false
     private var haltStartedAt = 0L
+    private var alerted = false
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -171,6 +185,11 @@ class TrackingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val now = System.currentTimeMillis()
         when (intent?.action) {
+            ACTION_CONFIRM -> if (isRunning && !confirmed) {
+                confirmed = true
+                alerted = false
+                notifySafe(NOTIF_TRACKING, trackingNotification())
+            }
             ACTION_START -> if (!isRunning) begin() else {
                 promote()
                 exitSignalAt = 0L
@@ -205,6 +224,11 @@ class TrackingService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun begin() {
+        confirmed = when (TripStore.triggerMode(this)) {
+            TripStore.MODE_CONFIRM -> TripStore.isCarConnected(this)
+            else -> true
+        }
+        alerted = false
         isRunning = true // vor promote(), damit die Mitteilung die richtigen Knöpfe zeigt
         startedAt = System.currentTimeMillis()
         trackingSince = startedAt
@@ -330,6 +354,7 @@ class TrackingService : Service() {
 
         if (askingSince == 0L) {
             val shouldAsk = confirmedStill && ((exited && still >= ASK_AFTER_EXIT_MS) || still >= ASK_PARKED_MS)
+            if (shouldAsk && !confirmed) { discard(); return }   // z. B. Bus: OOONO hat sich nie verbunden
             if (shouldAsk) askToFinish()
         } else if (still >= autoEndMs() && confirmedStill) {
             verifyThenFinish()
@@ -528,10 +553,23 @@ class TrackingService : Service() {
 
     private fun trackingNotification(): Notification {
         val now = System.currentTimeMillis()
+        if (!confirmed) {
+            return NotificationCompat.Builder(this, CHANNEL_CHECK)
+                .setSmallIcon(R.drawable.ic_stat_car)
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setContentTitle("Fahrt wird geprüft")
+                .setContentText("Wird nur gespeichert, wenn sich dein Auto-Gerät verbindet")
+                .setContentIntent(openAppIntent())
+                .build()
+        }
+        val firstAlert = !alerted
+        alerted = true
         val b = NotificationCompat.Builder(this, CHANNEL_TRACKING)
             .setSmallIcon(R.drawable.ic_stat_car)
             .setOngoing(true)
-            .setOnlyAlertOnce(true) // nur beim Erkennen Ton/Einblendung, Updates still
+            .setOnlyAlertOnce(!firstAlert) // beim Erkennen/Bestätigen einmal Ton, danach still
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
             .setContentIntent(openAppIntent())

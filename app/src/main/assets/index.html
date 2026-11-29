@@ -137,6 +137,14 @@ body.selon .toast{bottom:92px}
 .stoplist li:first-child{border-top:0}.stoplist span{color:var(--muted)}
 .paused{border-color:#BFD3C7}.paused .dot{background:var(--green)}
 .ver{font-size:12.5px;color:var(--muted);text-align:center;margin-top:18px}
+.dev{display:flex;align-items:center;gap:10px;padding:12px 14px}.dev+.dev{border-top:1px solid var(--line)}
+.dev b{display:block;font-weight:600}.dev small{color:var(--muted);font-size:12.5px}
+.dev button{margin-left:auto;min-height:40px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer}
+.dev .on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.modes{display:grid;gap:6px;margin-top:8px}
+.modes button{text-align:left;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-size:15px}
+.modes button.sel{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.modes small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
 </style>
 </head>
 <body>
@@ -270,11 +278,19 @@ function mergeSelected(){
   tripSheet(m, 'edit'); toast('Zusammengelegt – Anlass prüfen');
 }
 
+function modeText(){
+  const car = N.carName ? esc(N.carName) : '';
+  if (N.mode !== 'motion' && !N.carAddress) return '<b style="color:var(--orange)">Noch kein Auto-Gerät angelernt – unter Einstellungen → Auslöser auswählen.</b>';
+  if (N.mode === 'bt') return `Die Fahrt startet, sobald sich <b>${car}</b> verbindet. Bus und Bahn werden ignoriert.`;
+  if (N.mode === 'confirm') return `Die Aufzeichnung läuft beim Losfahren still mit und zählt nur, wenn sich <b>${car}</b> verbindet. Am Ziel fragen wir: beruflich oder privat?`;
+  return 'Die Aufzeichnung startet nach 1–2 Minuten Fahrt von selbst. Am Ziel fragt dich eine Mitteilung: beruflich oder privat?';
+}
 function permWarn(){
   const p = N.perms || {};
   if (!p.location) return '<br><b style="color:var(--orange)">Standort-Berechtigung fehlt – unter Einstellungen einrichten.</b>';
   if (!p.background) return '<br><b style="color:var(--orange)">Standort steht nicht auf „Immer erlauben“ – sonst wird bei gesperrtem Handy nichts aufgezeichnet.</b>';
   if (!p.notifications) return '<br><b style="color:var(--orange)">Mitteilungen sind aus – du wirst am Ziel nicht gefragt.</b>';
+  if (N.mode !== 'motion' && p.bluetooth === false) return '<br><b style="color:var(--orange)">Berechtigung „Geräte in der Nähe“ fehlt – sonst sieht die App dein Auto-Gerät nicht.</b>';
   if (!p.battery) return '<br>Tipp: Akku-Optimierung für die App ausschalten (Einstellungen).';
   return '';
 }
@@ -284,6 +300,14 @@ function renderLive(){
   if (!A){
     el.className = 'live';
     el.innerHTML = `<div class="lt"><span class="dot"></span>Vorschau</div><p class="big">Automatik nur in der Android-App</p><p class="sub">Hier kannst du Fahrten nachtragen und exportieren.</p>`;
+    return;
+  }
+  if (N.tracking && N.confirmed === false){
+    el.className = 'live';
+    el.innerHTML = `<div class="lt"><span class="dot" style="background:var(--muted)"></span>Bewegung erkannt</div>
+      <p class="big">Warte auf ${esc(N.carName || 'dein Auto-Gerät')} …</p>
+      <p class="sub">Verbindet es sich, wird daraus eine Fahrt. Sonst (Bus, Bahn, Beifahrer) wird nichts gespeichert.</p>
+      <button type="button" class="btn" data-act="confirm">Doch, ich fahre – jetzt aufzeichnen</button>`;
     return;
   }
   if (N.tracking && N.paused){
@@ -316,7 +340,7 @@ function renderLive(){
     el.className = 'live';
     el.innerHTML = `<div class="lt"><span class="dot"></span>Automatische Erkennung aktiv</div>
       <p class="big">Fahr einfach los.</p>
-      <p class="sub">Die Aufzeichnung startet nach 1–2 Minuten Fahrt von selbst. Am Ziel fragt dich eine Mitteilung: beruflich oder privat?${permWarn()}</p>
+      <p class="sub">${modeText()}${permWarn()}</p>
       <button type="button" class="btn" data-act="start">Fahrt jetzt manuell starten</button>`;
     return;
   }
@@ -482,7 +506,7 @@ function deleteTrip(btn){
 
 function permRows(){
   const p = N.perms || {};
-  const rows = [['location','Standort'],['background','Standort „Immer erlauben“'],['activity','Körperliche Aktivität'],['notifications','Mitteilungen'],['battery','Akku-Optimierung aus']];
+  const rows = [['location','Standort'],['background','Standort „Immer erlauben“'],['activity','Körperliche Aktivität'],['notifications','Mitteilungen'],['bluetooth','Geräte in der Nähe (Bluetooth)'],['battery','Akku-Optimierung aus']];
   return rows.map(([k,l]) => `<div class="perm"><i class="${p[k] ? 'ok' : ''}">${p[k] ? '✓' : '!'}</i>${l}</div>`).join('');
 }
 
@@ -496,6 +520,15 @@ function settingsSheet(){
     </div>
     <div class="stack" style="margin-top:10px"><button type="button" class="btn" data-act="setup">Berechtigungen einrichten</button>
       <button type="button" class="btn" data-act="appsettings">Android-Einstellungen der App öffnen</button></div>
+    <label>Auslöser</label>
+    <div class="modes">
+      ${[['confirm','Bewegung + Auto-Gerät (empfohlen)','Startet still beim Losfahren, zählt nur mit verbundenem Auto-Gerät – genaue km, kein Bus'],
+         ['bt','Nur Auto-Gerät','Startet erst, wenn sich das Gerät verbindet – die ersten Meter können fehlen'],
+         ['motion','Nur Bewegung','Wie bisher – erkennt auch Bus und Bahn']].map(([m,t,d]) => `<button type="button" class="${(N.mode||'motion') === m ? 'sel' : ''}" data-act="mode" data-mode="${m}"><b>${t}</b><small>${d}</small></button>`).join('')}
+    </div>
+    <label>Auto-Gerät (z. B. OOONO)</label>
+    <div class="box" id="devbox" style="margin-top:6px">${devRows()}</div>
+    <p class="hint">Setz dich ins Auto, warte bis dein Gerät verbunden ist, dann <button type="button" class="mini" data-act="devrefresh">Liste aktualisieren</button></p>
     <label>Fahrt automatisch beenden nach Stillstand von</label>
     <div class="opts">${[10,15,20,30].map(m => `<button type="button" class="${(N.autoEndMin||20) === m ? 'sel' : ''}" data-act="autoend" data-min="${m}">${m} Min.</button>`).join('')}</div>
     <p class="hint">Beim Anhalten wirst du zuerst gefragt. Ohne Antwort endet die Fahrt erst nach dieser Zeit.</p>
@@ -513,7 +546,15 @@ function settingsSheet(){
       S.lastOdo = num(fd.get('odo'));
       persist(); closeSheet(); render(); toast('Gespeichert'); });
 }
+function devRows(){
+  let list = []; try { list = A ? JSON.parse(A.btDevices()) : []; } catch (e) {}
+  if (!list.length) return '<div class="dev"><small>Noch keine Bluetooth-Geräte gesehen. Berechtigung „Geräte in der Nähe“ erlauben und im Auto auf „Liste aktualisieren“ tippen.</small></div>';
+  return list.map(d => { const on = N.carAddress && d.address === N.carAddress;
+    return `<div class="dev"><div><b>${esc(d.name || 'Unbenanntes Gerät')}</b><small>${d.recent ? 'zuletzt verbunden ' + fTime(d.at) : 'gekoppelt'}${on && N.carConnected ? ' · jetzt verbunden' : ''}</small></div>
+      <button type="button" class="${on ? 'on' : ''}" data-act="pickdev" data-addr="${esc(d.address)}" data-name="${esc(d.name || '')}">${on ? 'Auto-Gerät' : 'Wählen'}</button></div>`; }).join('');
+}
 function refreshSettingsLive(){
+  const db = $('#devbox'); if (db) db.innerHTML = devRows();
   const pb = $('#permbox'); if (pb) pb.innerHTML = permRows();
   const sw = document.querySelector('.sw'); if (sw) sw.classList.toggle('on', !!N.detection);
 }
@@ -591,6 +632,10 @@ document.addEventListener('click', e => {
   else if (act === 'sel-trips') startSel('trips');
   else if (act === 'sel-cancel') endSel();
   else if (act === 'sel-merge') mergeSelected();
+  else if (act === 'confirm'){ if (A){ A.confirmTrip(); setTimeout(() => { readNative(); render(); }, 700); } }
+  else if (act === 'mode'){ if (A){ A.setTriggerMode(b.dataset.mode); readNative(); document.querySelectorAll('[data-act=mode]').forEach(x => x.classList.toggle('sel', x === b)); render(); } }
+  else if (act === 'pickdev'){ if (A){ A.setCarDevice(b.dataset.addr, b.dataset.name); readNative(); refreshSettingsLive(); document.querySelectorAll('[data-act=mode]').forEach(x => x.classList.toggle('sel', x.dataset.mode === N.mode)); toast('Auto-Gerät gespeichert: ' + (b.dataset.name || 'Gerät')); } }
+  else if (act === 'devrefresh'){ readNative(); refreshSettingsLive(); }
   else if (act === 'pause'){ if (A){ A.pauseTrip(); toast('Pause – Fahrt läuft beim Losfahren weiter'); setTimeout(() => { readNative(); render(); }, 900); } }
   else if (act === 'discard'){ if (A){ A.discardTrip(); toast('Verworfen – Erkennung ruht bis zum Aussteigen'); setTimeout(() => { readNative(); render(); }, 1500); } }
   else if (act === 'continue'){ if (A){ A.continueTrip(); toast('Fahrt läuft weiter'); setTimeout(() => { readNative(); render(); }, 1000); } }

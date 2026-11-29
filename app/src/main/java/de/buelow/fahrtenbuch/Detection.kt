@@ -71,8 +71,12 @@ class ActivityTransitionReceiver : BroadcastReceiver() {
         val result = ActivityTransitionResult.extractResult(intent) ?: return
         val last = result.transitionEvents.lastOrNull { it.activityType == DetectedActivity.IN_VEHICLE } ?: return
         when (last.transitionType) {
-            ActivityTransition.ACTIVITY_TRANSITION_ENTER ->
-                if (!TripStore.isSnoozed(context) || TrackingService.isRunning) TrackingService.start(context)
+            ActivityTransition.ACTIVITY_TRANSITION_ENTER -> when {
+                TrackingService.isRunning -> TrackingService.start(context) // z. B. Pause fortsetzen
+                TripStore.triggerMode(context) == TripStore.MODE_BT_ONLY -> Unit // nur das Auto-Gerät startet
+                TripStore.isSnoozed(context) -> Unit
+                else -> TrackingService.start(context)
+            }
             ActivityTransition.ACTIVITY_TRANSITION_EXIT -> {
                 TripStore.clearSnooze(context)
                 TrackingService.signalVehicleExit(context)
@@ -100,5 +104,39 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val id = intent.getStringExtra(MainActivity.EXTRA_TRIP_ID) ?: return
         TripStore.removePending(context, id)
         androidx.core.app.NotificationManagerCompat.from(context).cancel(TrackingService.notificationIdFor(id))
+    }
+}
+
+
+/**
+ * Hört auf Bluetooth-Verbindungen (z. B. OOONO Co-Driver). Die Verbindung selbst baut die
+ * jeweilige App auf – wir lesen nur mit, wann sich das Gerät verbindet und trennt.
+ */
+class BluetoothReceiver : BroadcastReceiver() {
+    @Suppress("DEPRECATION")
+    override fun onReceive(context: Context, intent: Intent) {
+        val dev: android.bluetooth.BluetoothDevice? = intent.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
+        val address = dev?.address ?: return
+        val name = try { dev.name ?: "" } catch (_: SecurityException) { "" }
+        when (intent.action) {
+            android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                TripStore.rememberDevice(context, address, name)
+                if (!TripStore.isCarDevice(context, address, name)) return
+                TripStore.setCarConnected(context, true)
+                TripStore.clearSnooze(context)
+                if (!TripStore.isEnabled(context) || TripStore.triggerMode(context) == TripStore.MODE_MOTION) return
+                if (TrackingService.isRunning) {
+                    TrackingService.confirmNow(context)
+                    TrackingService.start(context) // setzt eine Pause fort
+                } else {
+                    TrackingService.start(context)
+                }
+            }
+            android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                if (!TripStore.isCarDevice(context, address, name)) return
+                TripStore.setCarConnected(context, false)
+                TrackingService.signalVehicleExit(context)
+            }
+        }
     }
 }

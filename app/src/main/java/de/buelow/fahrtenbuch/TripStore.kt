@@ -103,6 +103,54 @@ object TripStore {
         prefs(c).edit().putInt("auto_end_min", min.coerceIn(5, 60)).apply()
     }
 
+    // ── Auslöser: Bewegung und/oder Bluetooth-Gerät im Auto (z. B. OOONO) ──
+
+    const val MODE_CONFIRM = "confirm"   // Bewegung startet still, Auto-Gerät bestätigt
+    const val MODE_BT_ONLY = "bt"        // nur Verbindung mit dem Auto-Gerät startet
+    const val MODE_MOTION = "motion"     // nur Bewegungserkennung (wie früher)
+
+    fun triggerMode(c: Context): String = prefs(c).getString("trigger_mode", MODE_MOTION) ?: MODE_MOTION
+
+    fun setTriggerMode(c: Context, mode: String) {
+        prefs(c).edit().putString("trigger_mode", mode).apply()
+    }
+
+    fun carAddress(c: Context): String = prefs(c).getString("car_addr", "") ?: ""
+    fun carName(c: Context): String = prefs(c).getString("car_name", "") ?: ""
+
+    fun setCarDevice(c: Context, address: String, name: String) {
+        prefs(c).edit().putString("car_addr", address).putString("car_name", name).apply()
+        if (triggerMode(c) == MODE_MOTION && address.isNotBlank()) setTriggerMode(c, MODE_CONFIRM)
+    }
+
+    fun isCarDevice(c: Context, address: String?, name: String?): Boolean {
+        val a = carAddress(c); val n = carName(c)
+        if (a.isBlank() && n.isBlank()) return false
+        return (a.isNotBlank() && a.equals(address, ignoreCase = true)) ||
+            (n.isNotBlank() && !name.isNullOrBlank() && n == name)
+    }
+
+    fun setCarConnected(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("car_connected", on).putLong("car_connected_at", System.currentTimeMillis()).apply()
+    }
+
+    fun isCarConnected(c: Context) = prefs(c).getBoolean("car_connected", false)
+
+    /** Zuletzt verbundene Bluetooth-Geräte (zum Anlernen des Auto-Geräts). */
+    @Synchronized
+    fun rememberDevice(c: Context, address: String, name: String) {
+        val old = try { JSONArray(prefs(c).getString("recent_bt", "[]")) } catch (_: Exception) { JSONArray() }
+        val out = JSONArray().put(JSONObject().put("address", address).put("name", name).put("at", System.currentTimeMillis()))
+        for (i in 0 until old.length()) {
+            val o = old.optJSONObject(i) ?: continue
+            if (o.optString("address") != address && out.length() < 10) out.put(o)
+        }
+        prefs(c).edit().putString("recent_bt", out.toString()).apply()
+    }
+
+    fun recentDevices(c: Context): JSONArray =
+        try { JSONArray(prefs(c).getString("recent_bt", "[]")) } catch (_: Exception) { JSONArray() }
+
     fun isEnabled(c: Context) = prefs(c).getBoolean(KEY_ENABLED, false)
 
     fun setEnabled(c: Context, on: Boolean) {
